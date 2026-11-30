@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([switch]$ListOnly, [string]$Root, [switch]$FromLauncher)
+param([switch]$ListOnly, [string]$Root)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
@@ -222,13 +222,6 @@ try {
     }
     Write-Host ("检查完成。{0} {1} 个独立进程，保留 {2} 个托管进程，需核对 {3} 项。" -f $action,$affected,$preserved,$uncertain)
     if ($uncertain) { exit 2 }
-    if ($FromLauncher -and ![Console]::IsInputRedirected) {
-        $parents = @(Get-Ancestry $byId[[int]$PID] $byId)
-        if ($parents.Count -ge 2 -and $parents[0].Name -eq 'cmd.exe' -and
-            $parents[0].CommandLine -match '\s/c\s' -and $parents[1].Name -eq 'explorer.exe') {
-            $null = Read-Host '按 Enter 关闭窗口'
-        }
-    }
     exit 0
 } catch {
     Write-Error -ErrorAction Continue "检查独立网页时失败：$_"
