@@ -379,28 +379,21 @@ class AppNavigationTests(unittest.TestCase):
                         radius = self.page.locator(selector).evaluate('(el) => getComputedStyle(el).borderTopLeftRadius')
                         self.assertEqual(radius, '0px')
 
-    def test_sidebar_divider_tracks_the_active_header_and_restores_cached_height(self):
-        def check_edge(bottom):
-            self.page.wait_for_function("""bottom => {
-                const nav = document.querySelector('.primary-navigation');
-                return Math.abs(nav.offsetTop + parseFloat(getComputedStyle(nav).gridTemplateRows) - bottom) < 0.1;
-            }""", arg=bottom)
+    def test_sidebar_positions_stay_fixed_across_apps(self):
+        def positions():
+            return self.page.locator('.sidebar-heading, #home-link, #app-nav a, #nav-toggle').evaluate_all(
+                'els => els.map(el => [el.offsetTop, el.offsetHeight])')
 
-        self.navigate('alpha')
-        frame = self.frame()
-        report = "bottom => parent.postMessage({type:'planhub:header-layout',bottom}, location.origin)"
-        check_edge(121)
-        frame.evaluate(report, 147)
-        check_edge(147)
-        self.navigate('beta')
-        check_edge(121)
-        frame.evaluate(report, 185)
-        self.frame().evaluate(report, 170)
-        check_edge(170)
-        self.navigate('alpha')
-        check_edge(147)
-        self.navigate('home')
-        check_edge(121)
+        for width in (1440, 390):
+            self.page.set_viewport_size({'width': width, 'height': 900})
+            for expanded in (False, True):
+                toggle = self.page.locator('#nav-toggle')
+                if toggle.get_attribute('aria-expanded') != str(expanded).lower():
+                    toggle.click()
+                original = positions()
+                for app in ('alpha', 'beta', 'alpha', 'home'):
+                    self.navigate(app)
+                    self.assertEqual(positions(), original, (width, expanded, app))
 
     def test_sidebar_visual_baselines(self):
         from PIL import Image, ImageChops

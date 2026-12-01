@@ -170,27 +170,12 @@ function renderDirectory() {
   }
 }
 
-function alignSidebar(entry) {
-  if (entry?.headerBottom) shell.style.setProperty('--app-header-bottom', entry.headerBottom + 'px');
-  else shell.style.removeProperty('--app-header-bottom');
-}
-window.addEventListener('message', event => {
-  if (event.origin !== location.origin || !activeFrame || event.source !== activeFrame.node.contentWindow) return;
-  const data = event.data;
-  if (data?.type !== 'planhub:header-layout' || !Number.isFinite(data.bottom) || data.bottom < 64 || data.bottom > activeFrame.node.clientHeight) return;
-  activeFrame.headerBottom = data.bottom;
-  alignSidebar(activeFrame);
-});
-
 function discardFrame(entry) {
   if (!entry) return;
   entry.disposed = true;
   entry.node.remove();
   if (appFrames.get(entry.app.id) === entry) appFrames.delete(entry.app.id);
-  if (activeFrame === entry) {
-    activeFrame = null;
-    alignSidebar(null);
-  }
+  if (activeFrame === entry) activeFrame = null;
 }
 function frameIsValid(entry) {
   try {
@@ -202,7 +187,6 @@ function frameIsValid(entry) {
   }
 }
 function stopLoading() {
-  alignSidebar(null);
   sequence++;
   controller?.abort();
   clearTimeout(timer);
@@ -236,7 +220,6 @@ async function openApp(app, { reload = false } = {}) {
     activeFrame = retained;
     retained.node.id = 'app-frame';
     retained.node.hidden = false;
-    alignSidebar(retained);
     $('frame-overlay').hidden = true;
     return;
   }
