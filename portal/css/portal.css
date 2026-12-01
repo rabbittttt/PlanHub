@@ -196,3 +196,17 @@ a.app-card:hover,a.app-card:focus-visible{border-color:var(--accent);background:
 .empty-state h1 { font-size: var(--type-title); }
 .frame-overlay h2 { font-size: var(--type-section); }
 body,.nav-item,.secondary-button { font-size: var(--type-body); }
+
+/* Keep scrollbars subtle while letting individual navigation strips hide theirs. */
+@media (forced-colors: none) {
+  :where(*) { scrollbar-color: #c3cbd6 transparent; }
+  :where(:hover) { scrollbar-color: #a7b2c1 transparent; }
+  :where(*) { scrollbar-width: thin; }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #c3cbd6; border-radius: 8px; }
+    ::-webkit-scrollbar-thumb:hover { background: #a7b2c1; }
+  }
+}
