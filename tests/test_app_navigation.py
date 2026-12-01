@@ -379,6 +379,29 @@ class AppNavigationTests(unittest.TestCase):
                         radius = self.page.locator(selector).evaluate('(el) => getComputedStyle(el).borderTopLeftRadius')
                         self.assertEqual(radius, '0px')
 
+    def test_sidebar_divider_tracks_the_active_header_and_restores_cached_height(self):
+        def check_edge(bottom):
+            self.page.wait_for_function("""bottom => {
+                const nav = document.querySelector('.primary-navigation');
+                return Math.abs(nav.offsetTop + parseFloat(getComputedStyle(nav).gridTemplateRows) - bottom) < 0.1;
+            }""", arg=bottom)
+
+        self.navigate('alpha')
+        frame = self.frame()
+        report = "bottom => parent.postMessage({type:'planhub:header-layout',bottom}, location.origin)"
+        check_edge(121)
+        frame.evaluate(report, 147)
+        check_edge(147)
+        self.navigate('beta')
+        check_edge(121)
+        frame.evaluate(report, 185)
+        self.frame().evaluate(report, 170)
+        check_edge(170)
+        self.navigate('alpha')
+        check_edge(147)
+        self.navigate('home')
+        check_edge(121)
+
     def test_sidebar_visual_baselines(self):
         from PIL import Image, ImageChops
         self.navigate('alpha')
