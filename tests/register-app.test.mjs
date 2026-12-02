@@ -96,16 +96,22 @@ test('concurrent configuration edits are preserved instead of overwritten',async
   await assert.rejects(lstat(path.join(f.root,'config.local/register-app.lock')),/ENOENT/);
 });
 
-test('both static dashboards use their own HTML entry and orderiq stays dynamic',async()=>{
+test('both dashboards keep their routes and use their registered Python services',async()=>{
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
   const registry=await readJson(root,'portal/config/apps.json'),defaults=await readJson(root,'integration/apps.json');
-  for (const [id,name,entry] of [['leads','声量线索','lead-dashboard.html'],['boutique','精品附件','boutique-dashboard.html']]) {
+  for (const [id,name,entry] of [['leads','声量线索','serve_leads_dashboard.py'],['boutique','精品附件','serve_boutique_dashboard.py']]) {
     const app=registry.groups.flatMap(g=>g.apps).find(a=>a.id===id);
     assert.equal(app.name,name);assert.equal(app.status,'ready');assert.equal(app.url,'/'+id+'/');
-    const expected={type:'static',root:'../'+name,entry,publicPaths:[entry]};
-    if(id==='leads')expected.previousRoot='../线索声量';
-    assert.deepEqual(defaults.applications[id],expected);
+    const binding=defaults.applications[id];
+    assert.equal(binding.type,'proxy');
+    assert.equal(binding.start.cwd,'../'+name);
+    assert.deepEqual(binding.start.args,['-B',entry,'--port','{port}']);
+    assert.equal(binding.stripPrefix,true);
+    assert.equal(binding.healthPath,'/healthz');
+    assert.deepEqual(binding.standalone.entries,[entry]);
   }
+  assert.equal(defaults.applications.leads.healthText,'ok');
+  assert.deepEqual(defaults.applications.boutique.healthExpected,{ok:true,app:'boutique'});
   assert.equal(defaults.applications.orderiq.type,'proxy');
   assert.equal((await readJson(root,'deploy/docker/bindings.json')).orderiq.type,'service');
 });

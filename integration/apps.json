@@ -82,13 +82,28 @@
       }
     },
     "leads": {
-      "type": "static",
-      "root": "../声量线索",
-      "previousRoot": "../线索声量",
-      "entry": "lead-dashboard.html",
-      "publicPaths": [
-        "lead-dashboard.html"
-      ]
+      "type": "proxy",
+      "target": "http://127.0.0.1:{port}",
+      "rootRoutes": [],
+      "stripPrefix": true,
+      "healthPath": "/healthz",
+      "healthKeys": [],
+      "healthText": "ok",
+      "start": {
+        "cwd": "../声量线索",
+        "command": "../.venv/Scripts/python.exe",
+        "args": [
+          "-B",
+          "serve_leads_dashboard.py",
+          "--port",
+          "{port}"
+        ]
+      },
+      "standalone": {
+        "entries": [
+          "serve_leads_dashboard.py"
+        ]
+      }
     },
     "vehicle-config": {
       "type": "proxy",
@@ -111,12 +126,34 @@
       "useReleaseContract": true
     },
     "boutique": {
-      "type": "static",
-      "root": "../精品附件",
-      "entry": "boutique-dashboard.html",
-      "publicPaths": [
-        "boutique-dashboard.html"
-      ]
+      "type": "proxy",
+      "target": "http://127.0.0.1:{port}",
+      "rootRoutes": [],
+      "stripPrefix": true,
+      "healthPath": "/healthz",
+      "healthKeys": [
+        "ok",
+        "app"
+      ],
+      "healthExpected": {
+        "ok": true,
+        "app": "boutique"
+      },
+      "start": {
+        "cwd": "../精品附件",
+        "command": "../.venv/Scripts/python.exe",
+        "args": [
+          "-B",
+          "serve_boutique_dashboard.py",
+          "--port",
+          "{port}"
+        ]
+      },
+      "standalone": {
+        "entries": [
+          "serve_boutique_dashboard.py"
+        ]
+      }
     }
   },
   "dataRoot": "../工作台数据"

@@ -38,12 +38,12 @@
 | sop | `../SOP维护` | `/sop/` |
 | orderiq | `../订单分析/scripts` | `/orderiq/` |
 | forecast | `../销量预测` | `/forecast/` |
-| leads | `../声量线索/lead-dashboard.html` | `/leads/` |
-| boutique | `../精品附件/boutique-dashboard.html` | `/boutique/` |
+| leads | `../声量线索/serve_leads_dashboard.py` | `/leads/` |
+| boutique | `../精品附件/serve_boutique_dashboard.py` | `/boutique/` |
 | quicklook | `../数据速查` | `/quicklook/` |
 | vehicle-config | `../配置管理` | `/vehicle-config/` |
 
-默认配置下，如果同级没有 `声量线索/` 目录，开发联调和打包都会读取旧目录的 `../线索声量/lead-dashboard.html`。正式发布时，请在 A 打开声量线索和精品附件的 HTML，确认两份都是内网业务页面。自定义路径见[部署说明第一步](docs/deployment.md#第一步-在-a-准备源码)。
+开发版在启动时从两个内网原项目运行 Python 服务，并通过各自的 `/healthz` 检查就绪状态。声量线索响应文本含 `ok`，精品附件响应 JSON 含 `{"ok":true,"app":"boutique"}`。
 
 开发契约见[应用接入手册](docs/child-app-developer-guide.md)，协作边界见 [AGENTS.md](AGENTS.md)。
 
