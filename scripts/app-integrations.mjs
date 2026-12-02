@@ -87,8 +87,8 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
     if(!/^[a-z][a-z0-9-]*$/.test(id)||['sop','api','assets','config','css','js','home','data','scripts','services','deploy','logs','tests'].includes(id))throw new Error('无效或保留的接入 ID: '+id);
     const override=local.applications[id];
     const app={...defaults.applications[id],...override};
-    if(defaults.applications[id]?.useReleaseContract&&override&&!Object.hasOwn(override,'healthExpected')&&
-       ((override.healthPath&&override.healthPath!==defaults.applications[id].healthPath)||override.healthText)){
+    if(override&&!Object.hasOwn(override,'healthExpected')&&(override.healthText||
+       (defaults.applications[id]?.useReleaseContract&&override.healthPath&&override.healthPath!==defaults.applications[id].healthPath))){
       delete app.healthExpected;
     }
     // Preserve partial legacy JSON overrides when defaults switch to a page marker.

@@ -30,7 +30,7 @@ export async function collectWindowsRuntime(output,{python,requirements,root=ROO
     run(python,['-I','-B',path.join(root,'scripts/package-windows-runtime.py'),'--output',path.join(output,'python'),...requirements.flatMap(file=>['--requirements',file])]);
   }
 }
-export async function buildDelivery(releasePaths,destination,{withoutRuntime=false,root=ROOT,python=path.resolve(ROOT,'../.venv/Scripts/python.exe'),collectRuntime=collectWindowsRuntime}={}){
+export async function buildDelivery(releasePaths,destination,{withoutRuntime=false,root=ROOT,profilePath,python=path.resolve(ROOT,'../.venv/Scripts/python.exe'),collectRuntime=collectWindowsRuntime}={}){
   destination=path.resolve(destination);
   await noLinks(destination);
   try{await access(destination);throw new Error('Destination already exists; choose a new version directory.');}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -43,7 +43,7 @@ export async function buildDelivery(releasePaths,destination,{withoutRuntime=fal
     if(!relative||(!relative.startsWith('..')&&!path.isAbsolute(relative)))throw new Error('Destination must be outside the input release');
   }
   await validateReleases(releases,{complete:true});
-  const bindings=await loadRuntimeBindings(root);validateBindings(bindings,releases);
+  const bindings=await loadRuntimeBindings(root,profilePath);validateBindings(bindings,releases);
   await mkdir(path.dirname(destination),{recursive:true});
   const output=await mkdtemp(path.join(path.dirname(destination),'.planhub-partial-'));
   try{
@@ -73,7 +73,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
       const args=process.argv.slice(2);if(args[0]==='--complete')args.shift();
       const runtimeIndex=args.indexOf('--without-runtime'),withoutRuntime=runtimeIndex>=0;if(withoutRuntime)args.splice(runtimeIndex,1);
       let python;const pythonIndex=args.indexOf('--python');if(pythonIndex>=0){python=args[pythonIndex+1];args.splice(pythonIndex,2);if(!python)throw new Error('Missing Python executable');}
-      const destination=args.shift();if(!destination)throw new Error('Provide destination and release paths');await buildDelivery(args,destination,{withoutRuntime,python});
+      let profilePath;const profileIndex=args.indexOf('--publish-config');
+      if(profileIndex>=0){profilePath=args[profileIndex+1];if(!profilePath)throw new Error('Missing publish configuration path');args.splice(profileIndex,2);}
+      const destination=args.shift();if(!destination)throw new Error('Provide destination and release paths');await buildDelivery(args,destination,{withoutRuntime,python,profilePath});
     }
   }catch(error){console.error(error.message);process.exitCode=1;}
 }

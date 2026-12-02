@@ -27,11 +27,19 @@ export function readServicePorts(root=ROOT,{optional=false}={}) {
   return ports;
 }
 
-export async function loadRuntimeBindings(root=ROOT) {
+export async function loadRuntimeBindings(root=ROOT,profilePath=path.join(root,'config.local/publish.json')) {
   const ports=readServicePorts(root);
   const filename=path.join(root,'deploy','docker','bindings.json');
   const templates=JSON.parse((await readFile(filename,'utf8')).replace(/^\uFEFF/,''));
   if(!object(templates))throw new Error(`Invalid runtime binding templates: ${filename}`);
+  let profiles;
+  try{profiles=JSON.parse((await readFile(profilePath,'utf8')).replace(/^\uFEFF/,''));}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  for(const [id,profile] of Object.entries(profiles?.applications??{})){
+    if(!Object.hasOwn(profile,'binding'))continue;
+    if(!/^[a-z][a-z0-9-]*$/.test(id)||['planhub','sop','constructor'].includes(id)||!object(profile.binding))throw new Error('无效的本机发布绑定：'+id);
+    templates[id]=profile.binding;
+  }
   const result={};
   for(const [id,template] of Object.entries(templates)) {
     if(!object(template)||Object.hasOwn(template,'port'))throw new Error(`Runtime binding ${id} must keep its default port only in integration/ports.json.`);

@@ -67,7 +67,7 @@ if($All) {
     if($WithoutRuntime){Write-Host '正在整理全部应用程序，不打包 Windows 运行环境；此步骤不需要 Docker。'}else{Write-Host '正在整理应用及 Windows 运行环境；此步骤不需要 Docker。'}
     $bundleDestination=Join-Path $root ('release/planhub-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     $deliveryArguments=@('--complete');if($WithoutRuntime){$deliveryArguments+='--without-runtime'}
-    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @($completed.releasePath) | Out-Host
+    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @($completed.releasePath) --publish-config $ConfigPath | Out-Host
     if($LASTEXITCODE -ne 0){throw 'Delivery packaging failed. No completed delivery folder was published.'}
     Write-Host "`n打包完成。只需把下面这一个文件夹完整复制到电脑 B："
     Write-Host $bundleDestination
@@ -149,8 +149,13 @@ if($kind -eq 'release'){
     $Version=$built.Manifest.version
 }
 $destination=Join-Path $root ("staging/releases/"+$AppId+"-"+$Version)
-if(Test-Path -LiteralPath $destination){throw 'Packaged version already exists. Choose a new version.'}
-if($kind -eq 'release'){
+if(Test-Path -LiteralPath $destination){
+    if($kind -ne 'release' -or -not $ReleasePath){throw 'Packaged version already exists. Choose a new version.'}
+    $final=Assert-AppRelease $destination
+    # Staging reserializes JSON. Both manifests and their payload checksums have been validated.
+    $incomingManifest=ConvertTo-Json -InputObject $built.Manifest -Depth 32 -Compress
+    if((ConvertTo-Json -InputObject $final.Manifest -Depth 32 -Compress) -cne $incomingManifest){throw 'Prepared release differs from the staged immutable version. Provide a new version.'}
+} elseif($kind -eq 'release'){
     $final=Copy-ValidatedRelease $built $destination
 } else {
     if($kind -eq 'sop') {

@@ -74,7 +74,7 @@
 
 - 子项目公开默认端口只登记在 integration/ports.json，源码联调和发布构建共用。子项目维护者修改默认端口时同步该文件，独立启动规则仍由其维护者管理；门户不解析业务代码猜测端口，不在门户任务中连带修改子应用。
 - integration/apps.json 的 target 使用 {port}；start.args/env、healthExpected 使用 {port}/{host}/{basePath}，不再复制默认端口和固定前缀。本机 config.local 的显式 target 覆盖只影响开发联调，不改变正式默认登记。新增应用使用相同约定。
-- 源码 deploy/docker/bindings.json 维护启动、路径与健康契约，不重复默认端口；打包时从统一登记生成发布包内带具体 port 的 bindings.json，属于不可手改的版本产物。Windows 本机试运行优先使用该默认端口，只有占用或无法绑定时才选择空闲回环端口，将实际映射记入运行目录 native-ports.json，启动、代理和健康检查共用；不复用或停止未知进程。Docker 使用生成绑定中的容器内固定端口。
+- 源码 deploy/docker/bindings.json 提供通用启动、路径与健康契约，内网向导生成的本机覆盖随 config.local/publish.json 的应用条目保存，不重复默认端口；打包时从统一登记生成发布包内带具体 port 的 bindings.json，属于不可手改的版本产物。Windows 本机试运行优先使用该默认端口，只有占用或无法绑定时才选择空闲回环端口，将实际映射记入运行目录 native-ports.json，启动、代理和健康检查共用；不复用或停止未知进程。Docker 使用生成绑定中的容器内固定端口。
 - 本机试运行和正式 Docker 的门户入口默认统一为 4173，两种模式间切换时先停止当前服务。本机直接试运行升级由新包预检、核对旧实例归属后自动交接，同包同配置的健康实例可复用；遇到未知端口占用时明确报错。B 的唯一环境配置为包外 planhub-runtime/config.json；公共地址、共享根和密钥只在这里维护。试运行映射为派生状态，不是第二份环境配置。
 - 2026-11-17 用户确认：发布包 preview.cmd 默认直接读写 planhub-runtime 的实际数据与共享文件，不创建副本、不显示 1/2 副本选择；显式 -Snapshot / -RefreshSnapshot 才启用隔离测试。旧副本保留、不自动合并业务记录。native-preview.json 仅为从唯一 config.json 派生的本机身份与地址状态，不修改源配置或密钥。Windows 本机与 Docker 共用数据时必须互斥，成功停止前不得解除运行标记。共享文件变化由各子应用原有刷新规则处理。
 - SOP 网关文件属于派生产物。发布和启动前核对实际数据路径、来源和身份配置，遇到差异明确报错；不得自动移动数据、轮换密钥或修改服务器设置来消除差异。

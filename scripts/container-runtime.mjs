@@ -74,11 +74,16 @@ export async function checkService(id,binding,config){
     const request=http.request({host:'127.0.0.1',port:binding.port,path:binding.healthPath,method:binding.type==='service'?'GET':'HEAD',headers},response=>{
       let text='';response.setEncoding('utf8');response.on('error',reject);
       response.on('data',chunk=>{text+=chunk;if(text.length>65536)request.destroy(new Error('Health response too large'));});
-      response.on('end',()=>{if(response.statusCode!==200)return reject(new Error(`${id}: HTTP ${response.statusCode}`));try{resolve(binding.type==='service'?JSON.parse(text):null);}catch(error){reject(error);}});
+      response.on('end',()=>{if(response.statusCode!==200)return reject(new Error(`${id}: HTTP ${response.statusCode}`));try{resolve(binding.type==='service'&&!binding.healthText?JSON.parse(text):text);}catch(error){reject(error);}});
     });
     request.setTimeout(4000,()=>request.destroy(new Error('Health timeout')));request.on('error',reject);request.end();
   });
   if(binding.type==='service'){
+    if(binding.healthText){
+      if(!body.includes(binding.healthText))throw new Error(id+': health text mismatch');
+      return;
+    }
+    if(!body||typeof body!=='object'||!(binding.healthKeys??[]).every(key=>Object.hasOwn(body,key)))throw new Error(id+': health fields mismatch');
     const expected=containerSpec(id,binding,config).healthExpected;
     if(!Object.entries(expected).every(([k,v])=>Object.is(body[k],v)))throw new Error(id+': health identity mismatch');
   }

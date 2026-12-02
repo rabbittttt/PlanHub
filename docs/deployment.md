@@ -113,12 +113,6 @@ A 的交付包在 `delivery.json` 的 `versions` 列出应用版本。B 使用�
 
 ## 新应用首次交付前的配置
 
-工作台维护者在 A 按已登记的应用 ID 补齐下表。可对照静态应用 `boutique` 和动态应用 `quicklook`。发布工具收集注册表中所有 `enabled` 的应用，包含状态仍为 `pending` 的项。
+在 A 双击 `接入新网页.bat`。静态网页填发布目录、HTML 入口和公开资源。动态网页选择原项目的构建命令或已有标准包目录，确认包内启动参数及数据路径。向导保存开发入口、端口、打包方式和 B 的运行配置。已有开发入口可输入原 ID，只补发布信息。
 
-| 文件 | 首次交付时核对什么 |
-|---|---|
-| `integration/ports.json` | 核对 `applications.<id>` 已登记。静态服务也需要独立端口，动态服务沿用原项目默认端口。 |
-| `deploy/docker/bindings.json` | 静态页填 `{"type":"static","stripPrefix":true,"healthPath":"/"}`。动态页填 `type: service`、程序参数 `arguments`、环境变量 `environment`、`stripPrefix`、`healthPath` 和 `healthExpected`。用 `{payload}`、`{port}`、`{shared}`、`{data}` 引用程序、端口、共享目录和本应用数据目录。 |
-| `deploy/publish.example.json` | 静态页可填 `{"kind":"static"}`，工具会按已登记的公开文件清单收集。标准 Python 服务用 `kind: release`，填 `sourceRoot`、`build.command` 和 `build.args`，把 `{version}` 和 `{output}` 传给原项目的构建脚本。A 已有 `config.local/publish.json` 时，把新动态应用的条目同步到该文件，保留其他本机设置。 |
-
-标准动态包的顶层为 `app-release.json` 和 `payload/`，后者含程序入口、同版前端和 `requirements.txt`。构建需兼容 Windows 本机试运行及 Linux 容器中的 Python 3.12。既有订单分析使用 `kind: payload`，SOP 使用 `kind: sop`。
+保存后直接双击 `发布应用.bat`，从上面的第一步打包。工具会收集所有已启用的应用，包括状态为 `pending` 的入口。新动态项目需交付同版后端和前端，标准包内的 `payload/requirements.txt` 列出依赖。Windows 试运行和 Linux 容器均需能运行该包。

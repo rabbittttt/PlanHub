@@ -36,6 +36,8 @@ try {
         $preparedRelease=Join-Path $scratch $version
         & (Join-Path $deploy 'New-AppRelease.ps1') -PayloadPath $preparedPage -Destination $preparedRelease -AppId leads -Version $version -Type static -EntryPoint index.html -SourceRevision fixture -DataMode stateless|Out-Null
         $leads=& $publish -AppId leads -ReleasePath $preparedRelease -ConfigPath $config -NonInteractive -BuildOnly
+        $again=& $publish -AppId leads -ReleasePath $preparedRelease -ConfigPath $config -NonInteractive -BuildOnly
+        Check ($again.releasePath -eq $leads.releasePath) 'Unchanged prepared release should work in subsequent deliveries'
         $validated=Assert-AppRelease $leads.releasePath
         Check ($validated.Manifest.appId -eq 'leads') 'Configured leads release was blocked by a retired confirmation flag'
         Check ((Get-FileHash -LiteralPath $validated.Files['index.html']).Hash -eq (Get-FileHash -LiteralPath (Join-Path $preparedPage 'index.html')).Hash) 'Configured child page was modified'
@@ -63,7 +65,7 @@ try {
     $all=& $publish -All -Version all-v3 -ConfigPath $config -NonInteractive
     Check ($publishTestState.deliveryArgs[1] -eq '--complete') 'Selection 0 must enforce a complete delivery package'
     Check (Test-Path -LiteralPath $all.deliveryPath -PathType Container) 'Selection 0 did not return a delivery folder'
-    Check ($publishTestState.deliveryArgs.Count -eq 6) 'Complete package did not receive the built releases and runtime executable'
+    Check ($publishTestState.deliveryArgs.Count -eq 8 -and $publishTestState.deliveryArgs[-1] -eq $config) 'Complete package did not receive the built releases and runtime executable'
     $preflights=$publishTestState.runtimePreflights
     function Read-Host {return '1'}
     function Start-Process {} # Suppress opening Explorer for the interactive fixture.
@@ -75,7 +77,7 @@ try {
     Check ($publishTestState.deliveryArgs[1] -eq '--complete' -and $publishTestState.deliveryArgs[2] -eq '--without-runtime') 'Program-only delivery must include the complete application set and omit Windows runtime'
     Check ($publishTestState.runtimePreflights -eq $preflights) 'Program-only update must skip the Windows runtime license preflight'
     Check (Test-Path -LiteralPath $programOnly.deliveryPath -PathType Container) 'Program-only update did not return a delivery folder'
-    Check ($publishTestState.deliveryArgs.Count -eq 7) 'Program-only update lost its built release'
+    Check ($publishTestState.deliveryArgs.Count -eq 9 -and $publishTestState.deliveryArgs[-1] -eq $config) 'Program-only update lost its built release'
     Reject {& $publish -AppId planhub -WithoutRuntime -Version invalid-code -ConfigPath $config -NonInteractive}
     function node { $global:LASTEXITCODE=1 }
     Reject {& $publish -All -Version docker-fail -ConfigPath $config -NonInteractive}

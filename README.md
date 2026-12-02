@@ -18,7 +18,7 @@
 |---|---|
 | 启动 / 停止开发版 | `启动本地门户.cmd` / `停止本地门户.cmd` |
 | 停止从子项目单独启动的网页 | 双击 `停止独立网页.cmd`；在 PowerShell 运行 `.\停止独立网页.cmd -ListOnly` 可先查看名单 |
-| 新增网页 | `接入新网页.bat` |
+| 接入网页或把静态页切成动态服务 | 在 A 运行 `接入新网页.bat`，一次登记开发入口与发布配置 |
 | 检查 / 排查 | `npm run check` / `npm run diagnose` |
 | 回归测试 | `npm test`（Node）、`npm run test:py`（Python）、`npm run test:deploy`（Windows 部署脚本测试） |
 | 前台运行 | `npm start`，保留终端 |

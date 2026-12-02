@@ -7,6 +7,9 @@ import {fileURLToPath} from 'node:url';
 import {planRegistration,applyRegistration} from '../scripts/register-app.mjs';
 import {loadAppIntegrations} from '../scripts/app-integrations.mjs';
 import {createServer} from '../scripts/dev-server.mjs';
+import {createServer as httpServer} from 'node:http';
+import {checkService} from '../scripts/container-runtime.mjs';
+import {loadRuntimeBindings} from '../scripts/service-ports.mjs';
 const json=value=>JSON.stringify(value,null,2)+'\n';
 async function fixture(t){
   const base=await mkdtemp(path.join(os.tmpdir(),'registration-test-'));
@@ -148,4 +151,52 @@ test('registration normalizes known port flags, rejects conflicting ports and le
   for(const args of [['server.py','--port','9882'],['server.py','--port=9882'],['server.py','--port']]){
     await assert.rejects(planRegistration(f.root,{...dynamic,start:{...dynamic.start,args}}),/门户端口/);
   }
+});
+
+async function publicationFixture(t){
+  const f=await fixture(t);
+  await mkdir(path.join(f.root,'deploy/docker'));
+  await writeFile(path.join(f.root,'integration/ports.json'),json({schemaVersion:1,portal:4173,applications:{old:8781}}));
+  await writeFile(path.join(f.root,'deploy/docker/bindings.json'),json({planhub:{type:'static',healthPath:'/'}}));
+  await writeFile(path.join(f.root,'deploy/publish.example.json'),json({applications:{planhub:{kind:'portal'},old:{kind:'static'}}}));
+  return f;
+}
+
+test('registration prepares both sides for static pages and for a conversion to a service',async t=>{
+  const {root}=await publicationFixture(t);
+  await applyRegistration(await planRegistration(root,{...input,release:{}}));
+  const initial=await loadRuntimeBindings(root);
+  assert.deepEqual(initial.sample,{type:'static',healthPath:'/',stripPrefix:true,port:8782});
+  await writeFile(path.join(root,'../sample/build.py'),'# fixture');
+  const release={build:{args:['build.py','--out','{output}']},arguments:['{payload}/server.py','--port','{port}'],environment:{DATA:'{data}'}};
+  const update={...dynamic,port:8782,healthKeys:[],healthText:'ok',release,replace:true};
+  await assert.rejects(planRegistration(root,{...update,port:4173}),/port/i);
+  await assert.rejects(planRegistration(root,{...update,release:{...release,build:{args:['missing.py','{output}']}}}),/ENOENT|构建脚本/);
+  assert.deepEqual(await loadRuntimeBindings(root),initial);
+  await applyRegistration(await planRegistration(root,update));
+  const profiles=await readJson(root,'config.local/publish.json');
+  assert.deepEqual(profiles.applications.old,{kind:'static'});
+  assert.equal(profiles.applications.sample.build.command,'../runtime.exe');
+  const bindings=await loadRuntimeBindings(root);
+  assert.equal(bindings.sample.type,'service');
+  assert.equal(bindings.sample.healthText,'ok');
+  assert.deepEqual(bindings.sample.environment,{DATA:'{data}'});
+  const dev=await readJson(root,'config.local/apps.json');
+  assert.equal(dev.applications.sample.target,'http://127.0.0.1:{port}');
+  assert.equal((await loadAppIntegrations(root)).sample.target,'http://127.0.0.1:8782');
+});
+
+test('both published health formats reject a different application response',async t=>{
+  let body='ok';
+  const server=httpServer((req,res)=>res.end(body));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const config={publicOrigin:'http://localhost',sharedDirectory:'shared'};
+  const binding={type:'service',healthPath:'/healthz',port:server.address().port};
+  const check=fields=>checkService('sample',{...binding,...fields},config);
+  await check({healthText:'ok'});
+  body='unavailable';await assert.rejects(check({healthText:'ok'}),/mismatch/);
+  body='{"ok":true,"app":"sample"}';await check({healthKeys:['ok','app'],healthExpected:{app:'sample'}});
+  await assert.rejects(check({healthKeys:['missing']}),/mismatch/);
+  await assert.rejects(check({healthExpected:{app:'another'}}),/mismatch/);
 });

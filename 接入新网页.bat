@@ -1,6 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
+title 接入新网页 - 开发与发布配置
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
