@@ -85,4 +85,4 @@
 1. 从门户根目录运行 `npm run check` 和 `npm test`。启动开发版后从首页进入真实应用，具体命令见[开发联调](../README.md#开发联调)。
 2. 在 **1440px 和 390px** 各检查一次侧栏展开、收起和刷新。桌面核对导航下沿的分隔线，手机横向滚动页签并切换到末项。两种宽度均核对导航到看板的间距，以及整页有无横向溢出。改动断点时也检查断点两侧。
 3. 用鼠标和键盘切换阶段，打开清单项和计划记录，翻月并展开一条订单标注。从目录进入应用后切回，检查焦点、加载和重试，再用测试配置核对待接入与维护状态。涉及标题图标时，对照同一应用的内嵌与独立页面。
-4. 留存本次改动的桌面和手机截图。侧栏回归使用[固定样例截图](../tests/visual-baselines)。经确认需要更新侧栏基线后，在 Windows Edge、Playwright、Pillow 环境中设置 `PLANHUB_UPDATE_VISUAL_BASELINES=1`，运行 `..\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_app_navigation.py`，清除该变量后复测。
+4. 在本机 `audit/界面验收/` 下按本次改动建子目录，留存桌面和手机截图及配套测试记录。侧栏回归使用[固定样例截图](../tests/visual-baselines)。经确认需要更新侧栏基线后，在 Windows Edge、Playwright、Pillow 环境中设置 `PLANHUB_UPDATE_VISUAL_BASELINES=1`，运行 `..\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_app_navigation.py`，清除该变量后复测。
