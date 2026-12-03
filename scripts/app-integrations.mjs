@@ -154,7 +154,13 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
         app.start={...app.start,cwd:path.resolve(root,app.start.cwd),command:path.resolve(root,app.start.command),
           args:app.start.args.map(value=>expandServiceValue(value,bindings)),
           ...(app.start.env===undefined?{}:{env:Object.fromEntries(Object.entries(app.start.env).map(([key,value])=>[key,expandServiceValue(value,bindings)]))})};
-        if(persistentRoot)app.start.env={...app.start.env,PLANHUB_DATA_ROOT:persistentRoot};
+        if(persistentRoot){
+          const serviceEnv=app.start.env??{};
+          for(const key of Object.keys(serviceEnv)){
+            if(['PLANHUB_DATA_ROOT','PLANHUB_APP_DATA_DIR'].includes(key.toUpperCase()))delete serviceEnv[key];
+          }
+          app.start.env={...serviceEnv,PLANHUB_DATA_ROOT:persistentRoot,PLANHUB_APP_DATA_DIR:path.join(persistentRoot,'database',id)};
+        }
         if(sharedDataRoot){
           const serviceEnv={...app.start.env};
           for(const key of Object.keys(serviceEnv))if(key.toUpperCase()==='SHARED_DATA_ROOT'){

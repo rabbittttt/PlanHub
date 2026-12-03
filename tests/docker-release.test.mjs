@@ -161,6 +161,10 @@ test('container contracts keep original loopback, public prefix, external paths 
       const leads=containerSpec('leads',bindings.leads,settings,options);
       const boutique=containerSpec('boutique',bindings.boutique,settings,options);
       const shared=pathApi.join(runtime,settings.sharedDirectory);
+      for(const [id,spec] of [['leads',leads],['boutique',boutique]]){
+        assert.equal(spec.env.PLANHUB_APP_DATA_DIR,pathApi.join(runtime,settings.databaseDirectory??'data',id));
+        assert.equal(spec.env.PLANHUB_APP_LOG_DIR,pathApi.join(runtime,'logs',id));
+      }
       assert.equal(leads.env.LEADS_SHARED_ROOT,shared);
       assert.equal(pathApi.normalize(leads.env.BUZZ_DATA_ROOT),pathApi.join(runtime,settings.databaseDirectory??'data','buzz'));
       assert.equal(leads.env.VEHICLE_CONFIG_DIR,containerSpec('vehicle-config',vehicleBinding,settings,options).data);

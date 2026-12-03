@@ -4,7 +4,7 @@ import {spawnService,stopService} from './service-process.mjs';
 import {loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {probeServiceHealth} from './health-check.mjs';
 import net from 'node:net';
-import {access} from 'node:fs/promises';
+import {access,mkdir} from 'node:fs/promises';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 
 // The application owns the meaning of its environment paths (usually relative to cwd).
@@ -32,6 +32,7 @@ async function portFree(app) {
 // Only processes created here are stopped; already-running independent apps stay running.
 export async function startAppServices(applications,{root=ROOT,env=process.env,logRoot,signal}={}) {
   const children=[],failures=[],unavailableApps=[];
+  let persistentRoot;
   const stop=()=>{for(const child of children)stopService(child);};
   signal?.addEventListener('abort',stop,{once:true});
   stop.failures=failures;
@@ -50,10 +51,12 @@ export async function startAppServices(applications,{root=ROOT,env=process.env,l
       }
       if(!await portFree(app))throw new Error('端口已被独立进程占用；本应用由门户管理，不自动复用。请按原启动方式停止旧服务后重启门户；不会终止未知进程');
       await access(app.start.command);await access(app.start.cwd);
-      logRoot??=developmentLogRoot(root,await loadPersistentDataRoot(root,{env}));
+      if(persistentRoot===undefined)persistentRoot=await loadPersistentDataRoot(root,{env});
+      logRoot??=developmentLogRoot(root,persistentRoot);
       const logDirectory=path.join(logRoot,id);
       const childEnv=serviceEnvironment(app.start,env);
       childEnv.PLANHUB_APP_LOG_DIR=logDirectory;
+      if(persistentRoot&&app.start.env?.PLANHUB_APP_DATA_DIR)await mkdir(app.start.env.PLANHUB_APP_DATA_DIR,{recursive:true});
       if(signal?.aborted)break;
       const child=spawnService(app.start.command,app.start.args,{cwd:app.start.cwd,env:childEnv,logDirectory});
       children.push(child);

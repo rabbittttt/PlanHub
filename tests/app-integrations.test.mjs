@@ -178,7 +178,8 @@ test('new service probes and private environment settings are independent of bus
   const proxy={type:'proxy',target:'http://127.0.0.1:8765',stripPrefix:true,rootRoutes:[],healthPath:'/healthz',healthKeys:['ok','app'],start:{cwd:'../service',command:'../.venv/Scripts/python.exe',args:['server.py'],env:{APP_PUBLIC_PREFIX:'/service/',APP_DATA_DIR:'../persistent'}}};
   const save=()=>writeFile(path.join(f.root,'integration/apps.json'),JSON.stringify(f.config));
   f.config.applications.service=proxy;await save();
-  const result=(await loadAppIntegrations(f.root)).service;
+  const result=(await loadAppIntegrations(f.root,{env:{}})).service;
+  assert.equal(result.start.env.PLANHUB_APP_DATA_DIR,undefined,'Workspaces without a persistent root keep their application environment');
   assert.equal(result.healthPath,'/healthz');assert.deepEqual(result.rootRoutes,[]);
   assert.equal(result.start.env.APP_DATA_DIR,'../persistent','Business env values keep their source application meaning');
   for(const healthPath of ['//other.test/health','/../health','/health?write=1','/health#test','/%2e%2e/api']){
@@ -276,28 +277,32 @@ test('the port registry drives proxy targets and service tokens while local nume
 
 test('a template-launched fixture listens on the portal target and keeps its public prefix in the proxy',async t=>{
   const f=await fixture(t);
-  const {spawnService,stopService}=await import('../scripts/service-process.mjs');
+  const {startAppServices}=await import('../scripts/app-services.mjs');
   const net=await import('node:net');
   const probe=net.createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));
   const port=probe.address().port;await new Promise(r=>probe.close(r));
-  const code="require('http').createServer((q,r)=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify({app:'fixture',prefix:process.env.PUBLIC_PREFIX,port:process.argv[1],path:q.url}));}).listen(Number(process.argv[1]),process.env.LISTEN_HOST);";
+  const code=`
+    const fs=require('node:fs'),path=require('node:path');
+    fs.writeFileSync(path.join(process.env.PLANHUB_APP_DATA_DIR,'started.txt'),'ready');
+    require('http').createServer((q,r)=>{
+      r.setHeader('Content-Type','application/json');
+      r.end(JSON.stringify({app:'fixture',prefix:process.env.PUBLIC_PREFIX,port:process.argv[1],path:q.url}));
+    }).listen(Number(process.argv[1]),process.env.LISTEN_HOST);
+  `;
+  f.config.dataRoot='../workspace-data';
   f.config.applications.service={type:'proxy',target:'http://127.0.0.1:'+port,stripPrefix:true,rootRoutes:[],healthPath:'/healthz',healthKeys:['app'],healthExpected:{app:'fixture',prefix:'{basePath}'},start:{cwd:'.',command:process.execPath,args:['-e',code,'{port}'],env:{PUBLIC_PREFIX:'{basePath}',LISTEN_HOST:'{host}'}}};
   await writeFile(path.join(f.root,'integration/apps.json'),JSON.stringify(f.config));
-  const app=(await loadAppIntegrations(f.root)).service;
-  const child=spawnService(app.start.command,app.start.args,{cwd:app.start.cwd,env:{...process.env,...app.start.env},logDirectory:path.join(f.root,'fixture-logs')});
+  const env={...process.env,PLANHUB_DATA_ROOT:'',PLANHUB_APP_DATA_DIR:'stale inherited directory'};
+  const app=(await loadAppIntegrations(f.root,{env})).service;
+  const stop=await startAppServices({service:app},{root:f.root,env});
   try{
-    const {probeServiceHealth}=await import('../scripts/health-check.mjs');
-    let healthy=false;
-    for(let i=0;i<60;i++){
-      if((await probeServiceHealth(app)).ok){healthy=true;break;}
-      await new Promise(r=>setTimeout(r,50));
-    }
-    assert.ok(healthy,'Template-launched fixture must be reachable at the target');
+    assert.deepEqual(stop.failures,[]);
+    assert.equal(await readFile(path.resolve(f.root,'../workspace-data/database/service/started.txt'),'utf8'),'ready');
     const origin=await listen(t,createServer({root:f.root,applications:{service:app}}));
     const body=await (await fetch(origin+'/service/api/new-page')).json();
     assert.deepEqual(body,{app:'fixture',prefix:'/service/',port:String(port),path:'/api/new-page'});
   }finally{
-    stopService(child);await new Promise(r=>setTimeout(r,200));
+    stop();await new Promise(r=>setTimeout(r,200));
   }
 });
 
@@ -310,18 +315,28 @@ test('one shared root reaches every service without local patches and survives w
   await mkdir(path.join(f.root,'deploy/docker'),{recursive:true});
   const contracts=JSON.parse(await readFile(new URL('../deploy/docker/bindings.json',import.meta.url),'utf8'));
   await writeFile(path.join(f.root,'deploy/docker/bindings.json'),JSON.stringify(contracts));
-  async function check(root,relative){
+  async function check(root,relative,dataRoot){
     const apps=await loadAppIntegrations(root,{env:{}});
     assert.deepEqual(apps.orderiq.healthExpected,contracts.orderiq.healthExpected);
     for(const app of Object.values(apps))if(app.start)assert.equal(app.start.env.SHARED_DATA_ROOT,path.resolve(root,relative));
+    for(const id of ['leads','boutique']){
+      assert.equal(apps[id].start.env.PLANHUB_APP_DATA_DIR,path.resolve(root,dataRoot,'database',id));
+    }
     assert.ok(!apps.orderiq.start.args.includes('--input'),'Default order startup uses the common source contract');
   }
-  await check(f.root,'../工作台数据/shared');
-  await writeFile(path.join(f.root,'config.local/apps.json'),JSON.stringify({sharedDataRoot:'../other shared'}));
-  await check(f.root,'../other shared');
+  await check(f.root,'../工作台数据/shared','../工作台数据');
+  const local={dataRoot:'../other data',sharedDataRoot:'../other shared',applications:{
+    leads:{start:{...template.applications.leads.start,env:{planhub_app_data_dir:'stale application directory'}}}
+  }};
+  await writeFile(path.join(f.root,'config.local/apps.json'),JSON.stringify(local));
+  await check(f.root,'../other shared','../other data');
   const moved=path.join(f.base,'moved workspace');await rename(path.dirname(f.root),moved);
-  const root=path.join(moved,'portal');await check(root,'../other shared');
-  const apps=await loadAppIntegrations(root,{env:{SHARED_DATA_ROOT:'../environment shared'}});
+  const root=path.join(moved,'portal');await check(root,'../other shared','../other data');
+  const apps=await loadAppIntegrations(root,{env:{SHARED_DATA_ROOT:'../environment shared',PLANHUB_DATA_ROOT:'../environment data',PLANHUB_APP_DATA_DIR:'inherited stale directory'}});
+  for(const id of ['leads','boutique']){
+    assert.equal(apps[id].start.env.PLANHUB_APP_DATA_DIR,path.resolve(root,'../environment data/database',id));
+    assert.equal(apps[id].start.env.planhub_app_data_dir,undefined);
+  }
   assert.equal(apps.orderiq.start.env.SHARED_DATA_ROOT,path.resolve(root,'../environment shared'));
   const service={...template.applications.orderiq,start:{...template.applications.orderiq.start,env:{SHARED_DATA_ROOT:'../conflicting'}}};
   await writeFile(path.join(root,'config.local/apps.json'),JSON.stringify({applications:{orderiq:service}}));

@@ -61,6 +61,7 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   const env={...process.env,PYTHONDONTWRITEBYTECODE:'1',PYTHONIOENCODING:'utf-8',PYTHONUNBUFFERED:'1'};
   for(const key of Object.keys(env))if(/^(SOP_.*|ORDER_DASHBOARD_.*|DATA_QUICKLOOK_.*|SALES_FORECAST_.*|SHARED_DATA_ROOT|PLANHUB_DATA_ROOT|VEHICLE_CONFIG_.*|PYTHONPATH|PYTHONHOME|PLANHUB_PYTHON_APP_ROOT)$/.test(key))delete env[key];
   for(const [key,value] of Object.entries(binding.environment??{}))env[key]=expand(value,tokens);
+  env.PLANHUB_APP_DATA_DIR=data;
   env.PLANHUB_APP_LOG_DIR=pathApi.join(runtime,'logs',id);
   if(id==='sop'){env.SOP_LOCAL_RELEASE_SECRET=config.sopSecret;env.SOP_PYTHON_PATH=python;env.SOP_LOG_DIR=pathApi.join(runtime,'logs','sop');}
   if(id==='vehicle-config'){env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;if(config.sopSharedConfig)env.VEHICLE_CONFIG_SHARED_CONFIG=localPath(config.sopSharedConfig);}
