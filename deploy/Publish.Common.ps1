@@ -23,6 +23,37 @@ function Assert-PublishId {
     param([string]$AppId)
     if ($AppId -cnotmatch '^[a-z][a-z0-9-]{0,39}$' -or $AppId -in @('api','home','portal','config','assets','css','js','data','services','deploy','logs','tests')) { throw 'Invalid application ID.' }
 }
+function Assert-PublishVersionAvailable {
+    param([string]$Root,[string]$AppId,[string]$Version,$PreparedRelease)
+
+    Assert-PublishId $AppId
+    Assert-PublishVersion $Version
+    $legacy=Join-Path $Root ("staging/releases/"+$AppId+"-"+$Version)
+    $deliveryRoot=Join-Path $Root 'release'
+    $manifestPaths=@(
+        if(Test-Path -LiteralPath $legacy){Join-Path $legacy 'app-release.json'}
+        if(Test-Path -LiteralPath $deliveryRoot -PathType Container){
+            foreach($delivery in Get-ChildItem -LiteralPath $deliveryRoot -Directory -Filter 'planhub-*'){
+                $app=Join-Path $delivery.FullName ("releases/"+$AppId)
+                if(Test-Path -LiteralPath $app){Join-Path $app 'app-release.json'}
+            }
+        }
+    )
+    foreach($manifestPath in $manifestPaths){
+        Assert-NoReparsePoint $manifestPath
+        $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if($manifest.appId -cne $AppId){throw "Unexpected application ID in $manifestPath"}
+        if($manifest.version -ne $Version){
+            if((Split-Path -Parent $manifestPath) -eq $legacy){throw "Unexpected release version in $manifestPath"}
+            continue
+        }
+        if($null -eq $PreparedRelease){throw "Packaged version already exists: $AppId $Version. Choose a new version."}
+        $incoming=ConvertTo-Json -InputObject $PreparedRelease.Manifest -Depth 32 -Compress
+        if((ConvertTo-Json -InputObject $manifest -Depth 32 -Compress) -cne $incoming){
+            throw "Prepared release differs from the existing immutable version: $manifestPath"
+        }
+    }
+}
 function Get-PublishRevision {
     param([string]$Source)
     $result = & git -C $Source rev-parse HEAD 2>$null

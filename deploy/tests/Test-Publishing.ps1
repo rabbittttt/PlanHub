@@ -8,7 +8,7 @@ $fixture=Join-Path $scratch 'workspace'
 function Put($Path,$Value){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path));[IO.File]::WriteAllText($Path,$Value,(New-Object Text.UTF8Encoding($false)))}
 function Check($Value,$Message){if(-not $Value){throw $Message};$publishTestState.checks++}
 function Reject([scriptblock]$Run){$failed=$false;try{& $Run|Out-Null}catch{$failed=$true};Check $failed 'Expected rejection'}
-$publishTestState=[pscustomobject]@{checks=0;deliveryArgs=$null;runtimePreflights=0}
+$publishTestState=[pscustomobject]@{checks=0;deliveryArgs=$null;runtimePreflights=0;batchPath=$null;failAssembly=$false}
 [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'deploy'))
 foreach($name in @('Publish-App.ps1','Publish.Common.ps1','App.Release.ps1','Sop.Release.ps1','Deployment.Common.ps1','New-AppRelease.ps1','publish.example.json')){Copy-Item -LiteralPath (Join-Path $deploy $name) -Destination (Join-Path $fixture 'deploy')}
 Put (Join-Path $fixture 'portal/index.html') 'portal fixture'
@@ -70,7 +70,16 @@ try {
         if($Arguments[1] -eq '--check-node-runtime'){$publishTestState.runtimePreflights++;$global:LASTEXITCODE=0;return}
         $publishTestState.deliveryArgs=$Arguments
         $output=if($Arguments -contains '--without-runtime'){$Arguments[5]}else{$Arguments[4]}
-        [void][IO.Directory]::CreateDirectory($output)
+        $staged=$Arguments[-3]
+        $batch=Split-Path -Parent (Split-Path -Parent $staged)
+        Check ((Split-Path -Parent $batch) -eq (Join-Path $fixture 'staging') -and (Split-Path -Leaf $batch) -cmatch '^batch-[a-f0-9]{32}$') 'Assembly must consume the current batch'
+        Check (Test-Path -LiteralPath (Join-Path $staged 'app-release.json')) 'Staged application missing during assembly'
+        Check (Test-Path -LiteralPath (Join-Path $batch ('build/'+(Split-Path -Leaf $staged)+'/index.html'))) 'Raw build missing during assembly'
+        $publishTestState.batchPath=$batch
+        if($publishTestState.failAssembly){$global:LASTEXITCODE=1;return}
+        $deliveryReleases=Join-Path $output 'releases'
+        [void][IO.Directory]::CreateDirectory($deliveryReleases)
+        Copy-Item -LiteralPath $staged -Destination (Join-Path $deliveryReleases 'planhub') -Recurse
         $global:LASTEXITCODE=0
     }
     Reject {& $publish -AppId planhub -Version docker-v2 -ConfigPath $config -NonInteractive}
@@ -81,18 +90,32 @@ try {
     Remove-Item Function:Read-Host
     Check (-not (Test-Path -LiteralPath (Join-Path $fixture 'release'))) 'Single-app requests must not produce a delivery'
     Put (Join-Path $fixture 'portal/config/apps.json') '{"groups":[]}'
+    $publishTestState.failAssembly=$true
+    Reject {& $publish -All -WithoutRuntime -Version assembly-fail -ConfigPath $config -NonInteractive}
+    $failedBatch=$publishTestState.batchPath
+    $failedBuild=Join-Path $failedBatch 'build/planhub-assembly-fail/index.html'
+    $failedRelease=Join-Path $failedBatch 'releases/planhub-assembly-fail/app-release.json'
+    Check ((Test-Path -LiteralPath $failedBuild) -and (Test-Path -LiteralPath $failedRelease)) 'Failed delivery must retain its build and validated application'
+    $publishTestState.failAssembly=$false
     $all=& $publish -All -Version all-v3 -ConfigPath $config -NonInteractive
+    Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Complete delivery left its staging batch'
     Check ($publishTestState.deliveryArgs[1] -eq '--complete') 'Selection 0 must enforce a complete delivery package'
     Check (Test-Path -LiteralPath $all.deliveryPath -PathType Container) 'Selection 0 did not return a delivery folder'
+    $publishedRelease=Assert-AppRelease (Join-Path $all.deliveryPath 'releases/planhub')
+    Check ($publishedRelease.Manifest.version -eq 'all-v3') 'Delivery payload must remain valid after staging cleanup'
     Check ($publishTestState.deliveryArgs.Count -eq 8 -and $publishTestState.deliveryArgs[-1] -eq $config) 'Complete package did not receive the built releases and runtime executable'
     $preflights=$publishTestState.runtimePreflights
     function Read-Host {return '1'}
     function Start-Process {} # Suppress opening Explorer for the interactive fixture.
     & $publish -Version menu-v1 -ConfigPath $config
     Remove-Item Function:Read-Host,Function:Start-Process
+    Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Menu selection 1 left its staging batch'
     Check ($publishTestState.deliveryArgs[1] -eq '--complete' -and $publishTestState.deliveryArgs[2] -eq '--without-runtime') 'Menu selection 1 must build all applications without the Windows runtime'
     Check ($publishTestState.runtimePreflights -eq $preflights) 'Menu selection 1 should skip the Windows runtime preflight'
     $programOnly=& $publish -All -WithoutRuntime -Version all-code-v4 -ConfigPath $config -NonInteractive
+    Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Program-only delivery left its staging batch'
+    Check ((Test-Path -LiteralPath $failedBuild) -and (Test-Path -LiteralPath $failedRelease)) 'A later successful delivery removed an earlier failed batch'
+    Check ((Test-Path -LiteralPath (Join-Path $result.releasePath 'app-release.json')) -and (Test-Path -LiteralPath (Join-Path $fixture 'staging/build/planhub-test-v1/index.html'))) 'A full delivery removed standalone BuildOnly outputs'
     Check ($publishTestState.deliveryArgs[1] -eq '--complete' -and $publishTestState.deliveryArgs[2] -eq '--without-runtime') 'Program-only delivery must include the complete application set and omit Windows runtime'
     Check ($publishTestState.runtimePreflights -eq $preflights) 'Program-only update must skip the Windows runtime license preflight'
     Check (Test-Path -LiteralPath $programOnly.deliveryPath -PathType Container) 'Program-only update did not return a delivery folder'
@@ -100,7 +123,12 @@ try {
     Reject {& $publish -AppId planhub -WithoutRuntime -Version invalid-code -ConfigPath $config -NonInteractive}
     function node { $global:LASTEXITCODE=1 }
     Reject {& $publish -All -Version docker-fail -ConfigPath $config -NonInteractive}
-    Check (-not(Test-Path -LiteralPath (Join-Path $fixture 'staging/releases/planhub-docker-fail'))) 'Runtime preflight failure rebuilt the application before failing'
+    $remainingBatches=@(Get-ChildItem -LiteralPath (Join-Path $fixture 'staging') -Directory -Filter 'batch-*')
+    Check ($remainingBatches.Count -eq 1 -and $remainingBatches[0].FullName -eq $failedBatch) 'Runtime preflight failure created unnecessary staging files'
+    function node {throw 'Version check should reject before assembly'}
+    $duplicateError=$null
+    try {& $publish -All -WithoutRuntime -Version all-v3 -ConfigPath $config -NonInteractive} catch {$duplicateError=$_.Exception.Message}
+    Check ($duplicateError -eq 'Some applications could not be packaged. See the summary above; this batch is incomplete.') 'Cleaning staging must preserve the existing delivery version guard'
     Write-Output ("Publishing checks passed: "+$publishTestState.checks)
 } finally {
     Remove-Item Function:node -ErrorAction SilentlyContinue

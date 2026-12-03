@@ -16,6 +16,7 @@ if($BuildOnly -and (-not $AppId -or $All -or $WithoutRuntime)){throw 'BuildOnly 
 if(($AppId -or $ReleasePath) -and -not $BuildOnly){throw '单个应用不能单独交付。请选 0 或 1 打包整套工作台。'}
 . (Join-Path $PSScriptRoot 'Publish.Common.ps1')
 $root=Split-Path -Parent $PSScriptRoot
+$stagingRoot=Join-Path $root 'staging'
 Set-Location -LiteralPath $root
 if (-not $ConfigPath) { $ConfigPath=Join-Path $root 'config.local/publish.json' }
 $ConfigPath=Resolve-PublishPath $ConfigPath $root
@@ -43,17 +44,18 @@ if($All -and -not $WithoutRuntime){
     & node (Join-Path $root 'scripts/build-delivery.mjs') --check-node-runtime | Out-Host
     if($LASTEXITCODE -ne 0){throw 'Node.js runtime preflight failed. See the exact version and license error above; no applications have been rebuilt.'}
 }
-if($All) {
+function Publish-CompleteDelivery {
     if($Version){Assert-PublishVersion $Version}
+    $BatchId=[Guid]::NewGuid().ToString('N')
+    $batchPath=Join-Path $stagingRoot ('batch-'+$BatchId)
+    New-Item -ItemType Directory -Path $batchPath | Out-Null
+    Write-Host ("本次打包暂存目录："+$batchPath)
     $completed=@()
     $failures=@()
     foreach($app in $apps) {
         Write-Host ("`n正在打包：{0} ({1})" -f $app.name,$app.id)
-        $parameters=@{AppId=$app.id;ConfigPath=$ConfigPath;Action='Package';NonInteractive=$true;BuildOnly=$true}
-        # Prepared immutable releases retain their own version unless one is requested.
-        if($Version){$parameters.Version=$Version}
         try {
-            $completed+=& $PSCommandPath @parameters
+            $completed+=Publish-AppVersion -AppId $app.id -Version $Version -WorkRoot $batchPath
         } catch {
             $message=$_.Exception.Message
             $failures+=[pscustomobject]@{appId=$app.id;message=$message}
@@ -69,135 +71,168 @@ if($All) {
     $deliveryArguments=@('--complete');if($WithoutRuntime){$deliveryArguments+='--without-runtime'}
     & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @($completed.releasePath) --publish-config $ConfigPath | Out-Host
     if($LASTEXITCODE -ne 0){throw 'Delivery packaging failed. No completed delivery folder was published.'}
+    try {
+        $batchItem=Get-Item -LiteralPath $batchPath -Force
+        if($batchItem.Parent.FullName -ne $stagingRoot -or $batchItem.Name -cne ('batch-'+$BatchId)){throw 'Unexpected staging directory.'}
+        Assert-NoReparsePoint $batchItem.FullName
+        Get-ChildItem -LiteralPath $batchPath -Recurse -Force | ForEach-Object {
+            if($_.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "暂存目录含有链接：$($_.FullName)"}
+        }
+        Remove-Item -LiteralPath $batchPath -Recurse -Force
+    } catch {
+        Write-Warning ("交付包已生成，本次暂存目录未完全清理："+$batchPath+"。"+$_.Exception.Message)
+    }
     Write-Host "`n打包完成。只需把下面这一个文件夹完整复制到电脑 B："
     Write-Host $bundleDestination
     if($WithoutRuntime){Write-Host 'B 上保留同层旧完整包以复用运行环境；运行新包 preview.cmd。若依赖不兼容，请重新选择 0 打包。'}else{Write-Host 'B 无需安装 Python、Node.js 或 Docker：按 README.md 准备数据后运行 preview.cmd。Docker 部署交给同事。'}
     if($NonInteractive){return [pscustomobject]@{deliveryPath=$bundleDestination}}
     Open-PublishDeliveryFolder -Path $bundleDestination
-    return
 }
-Assert-PublishId $AppId
-if(-not @($apps | Where-Object {$_.id -ceq $AppId}).Count){throw 'Register the application before publishing it.'}
-if(-not $Action) {
-    $Action='Package'
-}
-$explicitVersion=!!$Version
-if(-not $Version){$Version=Get-Date -Format 'yyyyMMdd-HHmmss-fff'}
-Assert-PublishVersion $Version
-$profile=Get-PublishValue (Get-PublishValue $config 'applications') $AppId
-# Old local files were copies of the template. A bare static entry has no machine-specific settings.
-$copiedStatic=(Get-PublishValue $profile 'kind') -eq 'static' -and @(
-    $profile.PSObject.Properties | Where-Object { $_.Name -notin @('kind','businessSourceConfirmed') }
-).Count -eq 0
-if($null -eq $profile -or $copiedStatic){
-    $defaults=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $defaultProfile=Get-PublishValue $defaults.applications $AppId
-    if($null -eq $profile -or (Get-PublishValue $defaultProfile 'kind') -in @('release','payload')){
-        $profile=$defaultProfile
+
+function Publish-AppVersion {
+    param([string]$AppId,[string]$Version,[string]$ReleasePath,[string]$WorkRoot)
+    Assert-PublishId $AppId
+    if(-not @($apps | Where-Object {$_.id -ceq $AppId}).Count){throw 'Register the application before publishing it.'}
+    if(-not $Action) {
+        $Action='Package'
     }
-}
-$kind=[string](Get-PublishValue $profile 'kind' '')
-if(-not $ReleasePath){$ReleasePath=[string](Get-PublishValue $profile 'releasePath' '')}
-if(-not $ReleasePath -and -not $kind){
-    # New static apps can use the registered collector; dynamic apps need a source-owned release.
-    $integration=Get-Content -LiteralPath (Join-Path $root 'integration/apps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $binding=Get-PublishValue $integration.applications $AppId
-    $type=Get-PublishValue $binding 'type' ''
-    $localMap=Join-Path $root 'config.local/apps.json'
-    if(Test-Path -LiteralPath $localMap){
-        $local=Get-Content -LiteralPath $localMap -Raw -Encoding UTF8 | ConvertFrom-Json
-        $localBinding=Get-PublishValue $local.applications $AppId
-        $type=Get-PublishValue $localBinding 'type' $type
-    }
-    if($type -eq 'static'){$kind='static'}
-    elseif($NonInteractive){throw 'Configure applications.<id>.releasePath or a source-owned build command in publish.json.'}
-    else{$ReleasePath=Read-Host '请输入原项目已生成的发布包目录（不选择整个源码目录）'}
-}
-$built=$null
-if($ReleasePath){
-    $prepared=Resolve-PublishPath $ReleasePath $root
-    if(Test-Path -LiteralPath (Join-Path $prepared 'app-release.json')){$kind='release'}
-    elseif(Test-Path -LiteralPath (Join-Path $prepared 'sop-release.json')){$kind='sop'}
-    elseif($kind -ne 'payload'){throw 'Missing release manifest. Configure an explicitly prepared payload with kind=payload.'}
-} elseif($kind -eq 'portal') {
-    if($AppId -ne 'planhub'){throw 'Only planhub can use the portal profile.'}
-    $sourcePortal=Join-Path $root 'portal'
-    $prepared=Join-Path $root ("staging/build/planhub-"+$Version)
-    if(Test-Path -LiteralPath $prepared){throw 'Portal build output exists. Use a new version.'}
-    $portalFiles=Get-AppPayloadFiles $sourcePortal
-    foreach($relative in $portalFiles.Keys){
-        $target=Join-Path $prepared $relative
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
-        Copy-Item -LiteralPath $portalFiles[$relative] -Destination $target
-    }
-} elseif($kind -eq 'static') {
-    & node (Join-Path $root 'scripts/prepare-apps.mjs') $AppId | Out-Host
-    if($LASTEXITCODE -ne 0){throw 'Static application collection failed.'}
-    $prepared=Join-Path $root ("apps/"+$AppId)
-} else {
-    $builder=Get-PublishValue $profile 'build'
-    if(-not $builder){throw 'Provide a prepared releasePath or configure the original project build command.'}
-    $command=Resolve-PublishPath ([string]$builder.command) $root
-    $cwdValue=[string](Get-PublishValue $builder 'cwd' (Get-PublishValue $profile 'sourceRoot' ''))
-    $cwd=Resolve-PublishPath $cwdValue $root
-    if(-not(Test-Path -LiteralPath $command -PathType Leaf)){throw 'Configured build executable is missing.'}
-    Assert-NoReparsePoint $cwd
-    $prepared=Join-Path $root ("staging/build/"+$AppId+"-"+$Version)
-    if(Test-Path -LiteralPath $prepared){throw 'Build output exists. Use a new version.'}
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $prepared) | Out-Null
-    $arguments=@($builder.args | ForEach-Object {([string]$_).Replace('{version}',$Version).Replace('{output}',$prepared)})
-    Push-Location -LiteralPath $cwd
-    try {
-        $global:LASTEXITCODE=0
-        & $command @arguments | Out-Host
-        if($LASTEXITCODE -ne 0){throw 'The original project build failed. Nothing has been sent or deployed.'}
-    } finally {Pop-Location}
-}
-if($kind -eq 'release'){
-    $built=Assert-AppRelease $prepared
-    if($built.Manifest.appId -cne $AppId){throw 'Selected release belongs to a different application.'}
-    if($explicitVersion -and $built.Manifest.version -cne $Version){throw 'Requested version differs from the immutable release manifest.'}
-    $Version=$built.Manifest.version
-}
-$destination=Join-Path $root ("staging/releases/"+$AppId+"-"+$Version)
-if(Test-Path -LiteralPath $destination){
-    if($kind -ne 'release' -or -not $ReleasePath){throw 'Packaged version already exists. Choose a new version.'}
-    $final=Assert-AppRelease $destination
-    # Staging reserializes JSON. Both manifests and their payload checksums have been validated.
-    $incomingManifest=ConvertTo-Json -InputObject $built.Manifest -Depth 32 -Compress
-    if((ConvertTo-Json -InputObject $final.Manifest -Depth 32 -Compress) -cne $incomingManifest){throw 'Prepared release differs from the staged immutable version. Provide a new version.'}
-} elseif($kind -eq 'release'){
-    $final=Copy-ValidatedRelease $built $destination
-} else {
-    if($kind -eq 'sop') {
-        if($AppId -ne 'sop'){throw 'SOP format is only valid for sop.'}
-        $sop=Assert-SopRelease $prepared
-        $payload=Join-Path $destination 'payload'
-        foreach($relative in $sop.Files.Keys){
-            $to=Join-Path $payload $relative
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            Copy-Item -LiteralPath $sop.Files[$relative] -Destination $to
+    $explicitVersion=!!$Version
+    if(-not $Version){$Version=Get-Date -Format 'yyyyMMdd-HHmmss-fff'}
+    Assert-PublishVersion $Version
+    $profile=Get-PublishValue (Get-PublishValue $config 'applications') $AppId
+    # Old local files were copies of the template. A bare static entry has no machine-specific settings.
+    $copiedStatic=(Get-PublishValue $profile 'kind') -eq 'static' -and @(
+        $profile.PSObject.Properties | Where-Object { $_.Name -notin @('kind','businessSourceConfirmed') }
+    ).Count -eq 0
+    if($null -eq $profile -or $copiedStatic){
+        $defaults=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $defaultProfile=Get-PublishValue $defaults.applications $AppId
+        if($null -eq $profile -or (Get-PublishValue $defaultProfile 'kind') -in @('release','payload')){
+            $profile=$defaultProfile
         }
-        $revision=if($sop.Manifest.sourceCommit){[string]$sop.Manifest.sourceCommit+$(if($sop.Manifest.sourceDirty){'-dirty'}else{''})}else{'sop-prepared-'+$Version}
-        $manifest=New-AppManifest -PayloadPath $payload -AppId $AppId -Version $Version -Type service -EntryPoint server.py -SourceRevision $revision -DataMode external -HealthPath ([string](Get-PublishValue $profile 'healthPath' '/api/health'))
-        Write-AppReleaseJson (Join-Path $destination 'app-release.json') $manifest
-        $final=Assert-AppRelease $destination
+    }
+    $kind=[string](Get-PublishValue $profile 'kind' '')
+    if(-not $ReleasePath){$ReleasePath=[string](Get-PublishValue $profile 'releasePath' '')}
+    if(-not $ReleasePath -and -not $kind){
+        # New static apps can use the registered collector; dynamic apps need a source-owned release.
+        $integration=Get-Content -LiteralPath (Join-Path $root 'integration/apps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $binding=Get-PublishValue $integration.applications $AppId
+        $type=Get-PublishValue $binding 'type' ''
+        $localMap=Join-Path $root 'config.local/apps.json'
+        if(Test-Path -LiteralPath $localMap){
+            $local=Get-Content -LiteralPath $localMap -Raw -Encoding UTF8 | ConvertFrom-Json
+            $localBinding=Get-PublishValue $local.applications $AppId
+            $type=Get-PublishValue $localBinding 'type' $type
+        }
+        if($type -eq 'static'){$kind='static'}
+        elseif($All -or $NonInteractive){throw 'Configure applications.<id>.releasePath or a source-owned build command in publish.json.'}
+        else{$ReleasePath=Read-Host '请输入原项目已生成的发布包目录（不选择整个源码目录）'}
+    }
+    $built=$null
+    if($ReleasePath){
+        $prepared=Resolve-PublishPath $ReleasePath $root
+        if(Test-Path -LiteralPath (Join-Path $prepared 'app-release.json')){$kind='release'}
+        elseif(Test-Path -LiteralPath (Join-Path $prepared 'sop-release.json')){$kind='sop'}
+        elseif($kind -ne 'payload'){throw 'Missing release manifest. Configure an explicitly prepared payload with kind=payload.'}
+    } elseif($kind -eq 'portal') {
+        if($AppId -ne 'planhub'){throw 'Only planhub can use the portal profile.'}
+        $sourcePortal=Join-Path $root 'portal'
+        $prepared=Join-Path $WorkRoot ("build/planhub-"+$Version)
+        if(Test-Path -LiteralPath $prepared){throw 'Portal build output exists. Use a new version.'}
+        $portalFiles=Get-AppPayloadFiles $sourcePortal
+        foreach($relative in $portalFiles.Keys){
+            $target=Join-Path $prepared $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+            Copy-Item -LiteralPath $portalFiles[$relative] -Destination $target
+        }
+    } elseif($kind -eq 'static') {
+        & node (Join-Path $root 'scripts/prepare-apps.mjs') $AppId | Out-Host
+        if($LASTEXITCODE -ne 0){throw 'Static application collection failed.'}
+        $prepared=Join-Path $root ("apps/"+$AppId)
     } else {
-        $static=$kind -in @('portal','static')
-        $type=if($static){'static'}else{[string](Get-PublishValue $profile 'type' 'service')}
-        $entry=if($static){'index.html'}else{[string](Get-PublishValue $profile 'entryPoint' '')}
-        $mode=if($static){'stateless'}else{[string](Get-PublishValue $profile 'dataMode' '')}
-        $health=if($static){'/'}else{[string](Get-PublishValue $profile 'healthPath' '')}
-        $revision=[string](Get-PublishValue $profile 'sourceRevision' '')
-        if(-not $revision){
-            $source=[string](Get-PublishValue $profile 'sourceRoot' '')
-            if($kind -eq 'portal'){$source=$root}
-            if($source){$revision=Get-PublishRevision (Resolve-PublishPath $source $root)}
-            else{$revision='prepared-entry-sha256:'+(Get-FileHash -LiteralPath (Join-Path $prepared $entry) -Algorithm SHA256).Hash.ToLowerInvariant()}
-        }
-        & (Join-Path $PSScriptRoot 'New-AppRelease.ps1') -PayloadPath $prepared -Destination $destination -AppId $AppId -Version $Version -Type $type -EntryPoint $entry -SourceRevision $revision -DataMode $mode -HealthPath $health | Out-Null
-        $final=Assert-AppRelease $destination
+        $builder=Get-PublishValue $profile 'build'
+        if(-not $builder){throw 'Provide a prepared releasePath or configure the original project build command.'}
+        $command=Resolve-PublishPath ([string]$builder.command) $root
+        $cwdValue=[string](Get-PublishValue $builder 'cwd' (Get-PublishValue $profile 'sourceRoot' ''))
+        $cwd=Resolve-PublishPath $cwdValue $root
+        if(-not(Test-Path -LiteralPath $command -PathType Leaf)){throw 'Configured build executable is missing.'}
+        Assert-NoReparsePoint $cwd
+        $prepared=Join-Path $WorkRoot ("build/"+$AppId+"-"+$Version)
+        if(Test-Path -LiteralPath $prepared){throw 'Build output exists. Use a new version.'}
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $prepared) | Out-Null
+        $arguments=@($builder.args | ForEach-Object {([string]$_).Replace('{version}',$Version).Replace('{output}',$prepared)})
+        Push-Location -LiteralPath $cwd
+        try {
+            $global:LASTEXITCODE=0
+            & $command @arguments | Out-Host
+            if($LASTEXITCODE -ne 0){throw 'The original project build failed. Nothing has been sent or deployed.'}
+        } finally {Pop-Location}
     }
+    if($kind -eq 'release'){
+        $built=Assert-AppRelease $prepared
+        if($built.Manifest.appId -cne $AppId){throw 'Selected release belongs to a different application.'}
+        if($explicitVersion -and $built.Manifest.version -cne $Version){throw 'Requested version differs from the immutable release manifest.'}
+        $Version=$built.Manifest.version
+    }
+    $existingInput=if($ReleasePath -and $kind -eq 'release'){$built}
+    Assert-PublishVersionAvailable -Root $root -AppId $AppId -Version $Version -PreparedRelease $existingInput
+    $destination=Join-Path $WorkRoot ("releases/"+$AppId+"-"+$Version)
+    if(Test-Path -LiteralPath $destination){
+        if($kind -ne 'release' -or -not $ReleasePath){throw 'Packaged version already exists. Choose a new version.'}
+        $final=Assert-AppRelease $destination
+        # Staging reserializes JSON. Both manifests and their payload checksums have been validated.
+        $incomingManifest=ConvertTo-Json -InputObject $built.Manifest -Depth 32 -Compress
+        if((ConvertTo-Json -InputObject $final.Manifest -Depth 32 -Compress) -cne $incomingManifest){throw 'Prepared release differs from the staged immutable version. Provide a new version.'}
+    } elseif($kind -eq 'release'){
+        $final=Copy-ValidatedRelease $built $destination
+    } else {
+        if($kind -eq 'sop') {
+            if($AppId -ne 'sop'){throw 'SOP format is only valid for sop.'}
+            $sop=Assert-SopRelease $prepared
+            $payload=Join-Path $destination 'payload'
+            foreach($relative in $sop.Files.Keys){
+                $to=Join-Path $payload $relative
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+                Copy-Item -LiteralPath $sop.Files[$relative] -Destination $to
+            }
+            $revision=if($sop.Manifest.sourceCommit){[string]$sop.Manifest.sourceCommit+$(if($sop.Manifest.sourceDirty){'-dirty'}else{''})}else{'sop-prepared-'+$Version}
+            $manifest=New-AppManifest -PayloadPath $payload -AppId $AppId -Version $Version -Type service -EntryPoint server.py -SourceRevision $revision -DataMode external -HealthPath ([string](Get-PublishValue $profile 'healthPath' '/api/health'))
+            Write-AppReleaseJson (Join-Path $destination 'app-release.json') $manifest
+            $final=Assert-AppRelease $destination
+        } else {
+            $static=$kind -in @('portal','static')
+            $type=if($static){'static'}else{[string](Get-PublishValue $profile 'type' 'service')}
+            $entry=if($static){'index.html'}else{[string](Get-PublishValue $profile 'entryPoint' '')}
+            $mode=if($static){'stateless'}else{[string](Get-PublishValue $profile 'dataMode' '')}
+            $health=if($static){'/'}else{[string](Get-PublishValue $profile 'healthPath' '')}
+            $revision=[string](Get-PublishValue $profile 'sourceRevision' '')
+            if(-not $revision){
+                $source=[string](Get-PublishValue $profile 'sourceRoot' '')
+                if($kind -eq 'portal'){$source=$root}
+                if($source){$revision=Get-PublishRevision (Resolve-PublishPath $source $root)}
+                else{$revision='prepared-entry-sha256:'+(Get-FileHash -LiteralPath (Join-Path $prepared $entry) -Algorithm SHA256).Hash.ToLowerInvariant()}
+            }
+            & (Join-Path $PSScriptRoot 'New-AppRelease.ps1') -PayloadPath $prepared -Destination $destination -AppId $AppId -Version $Version -Type $type -EntryPoint $entry -SourceRevision $revision -DataMode $mode -HealthPath $health | Out-Null
+            $final=Assert-AppRelease $destination
+        }
+    }
+    Write-Host ("应用校验通过：{0} {1}" -f $AppId,$Version)
+    return [pscustomobject]@{appId=$AppId;version=$Version;releasePath=$destination;action=$Action}
 }
-Write-Host ("应用校验通过：{0} {1}" -f $AppId,$Version)
-return [pscustomobject]@{appId=$AppId;version=$Version;releasePath=$destination;action=$Action}
+
+# Serialize publishing so two callers cannot claim the same immutable version.
+New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
+Assert-NoReparsePoint $stagingRoot
+$lockPath=Join-Path $stagingRoot '.publish.lock'
+try {
+    $publishLock=[IO.FileStream]::new($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
+} catch [IO.IOException] {
+    if(Test-Path -LiteralPath $lockPath){throw '另一个打包任务正在使用本工作区，请在它完成后重试。'}
+    throw
+}
+try {
+    if($All){Publish-CompleteDelivery}
+    else{Publish-AppVersion -AppId $AppId -Version $Version -ReleasePath $ReleasePath -WorkRoot $stagingRoot}
+} finally {
+    $publishLock.Dispose()
+}
