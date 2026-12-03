@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,writeFile,rename,rm,lstat} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rename,rm,lstat,copyFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -99,24 +99,43 @@ test('concurrent configuration edits are preserved instead of overwritten',async
   await assert.rejects(lstat(path.join(f.root,'config.local/register-app.lock')),/ENOENT/);
 });
 
-test('both dashboards keep their routes and use their registered Python services',async()=>{
-  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const registry=await readJson(root,'portal/config/apps.json'),defaults=await readJson(root,'integration/apps.json');
-  for (const [id,name,entry] of [['leads','声量线索','serve_leads_dashboard.py'],['boutique','精品附件','serve_boutique_dashboard.py']]) {
+test('both dashboards use the same release contracts for development and publication',async t=>{
+  const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+  const {root}=await fixture(t);
+  await mkdir(path.join(root,'deploy/docker'));
+  for(const file of ['integration/apps.json','integration/ports.json','deploy/docker/bindings.json','portal/config/apps.json']){
+    await copyFile(path.join(source,file),path.join(root,file));
+  }
+  const registry=await readJson(root,'portal/config/apps.json');
+  const defaults=await readJson(root,'integration/apps.json');
+  const profiles=await readJson(source,'deploy/publish.example.json');
+  const dev=await loadAppIntegrations(root,{env:{}});
+  const published=await loadRuntimeBindings(root);
+  for(const [id,name,entry] of [['leads','声量线索','serve_leads_dashboard.py'],['boutique','精品附件','serve_boutique_dashboard.py']]){
     const app=registry.groups.flatMap(g=>g.apps).find(a=>a.id===id);
     assert.equal(app.name,name);assert.equal(app.status,'ready');assert.equal(app.url,'/'+id+'/');
-    const binding=defaults.applications[id];
-    assert.equal(binding.type,'proxy');
-    assert.equal(binding.start.cwd,'../'+name);
-    assert.deepEqual(binding.start.args,['-B',entry,'--port','{port}']);
-    assert.equal(binding.stripPrefix,true);
-    assert.equal(binding.healthPath,'/healthz');
-    assert.deepEqual(binding.standalone.entries,[entry]);
+    const definition=defaults.applications[id];
+    assert.equal(definition.useReleaseContract,true);
+    assert.equal(dev[id].type,'proxy');
+    assert.equal(definition.start.cwd,'../'+name);
+    assert.deepEqual(definition.start.args,['-B',entry,'--port','{port}']);
+    assert.deepEqual(definition.standalone.entries,[entry]);
+    const profile=profiles.applications[id];
+    assert.equal(profile.kind,'release');
+    assert.equal(profile.sourceRoot,definition.start.cwd);
+    assert.equal(profile.build.command,definition.start.command);
+    assert.deepEqual(profile.build.args,['-B','scripts/build_release.py','--version','{version}','--destination','{output}']);
+    assert.equal(published[id].type,'service');
+    assert.equal(dev[id].target,'http://127.0.0.1:'+published[id].port);
+    for(const binding of [dev[id],published[id]]){
+      assert.equal(binding.stripPrefix,true);
+      assert.equal(binding.healthPath,'/healthz');
+    }
   }
-  assert.equal(defaults.applications.leads.healthText,'ok');
-  assert.deepEqual(defaults.applications.boutique.healthExpected,{ok:true,app:'boutique'});
-  assert.equal(defaults.applications.orderiq.type,'proxy');
-  assert.equal((await readJson(root,'deploy/docker/bindings.json')).orderiq.type,'service');
+  for(const bindings of [dev,published]){
+    assert.equal(bindings.leads.healthText,'ok');
+    assert.deepEqual(bindings.boutique.healthExpected,{ok:true,app:'boutique'});
+  }
 });
 
 test('dynamic registration stores a single portal port and expands public prefix identity after a target override',async t=>{

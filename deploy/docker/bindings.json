@@ -4,14 +4,39 @@
     "healthPath": "/"
   },
   "leads": {
+    "type": "service",
     "stripPrefix": true,
-    "type": "static",
-    "healthPath": "/"
+    "healthPath": "/healthz",
+    "healthText": "ok",
+    "arguments": [
+      "-B",
+      "{payload}/serve_leads_dashboard.py",
+      "--port",
+      "{port}"
+    ],
+    "environment": {
+      "LEADS_SHARED_ROOT": "{shared}",
+      "BUZZ_DATA_ROOT": "{database}/buzz",
+      "VEHICLE_CONFIG_DIR": "{vehicleData}"
+    }
   },
   "boutique": {
+    "type": "service",
     "stripPrefix": true,
-    "type": "static",
-    "healthPath": "/"
+    "healthPath": "/healthz",
+    "healthExpected": {
+      "ok": true,
+      "app": "boutique"
+    },
+    "arguments": [
+      "-B",
+      "{payload}/serve_boutique_dashboard.py",
+      "--port",
+      "{port}"
+    ],
+    "environment": {
+      "BOUTIQUE_DATA_ROOT": "{shared}/精品附件"
+    }
   },
   "orderiq": {
     "arguments": [

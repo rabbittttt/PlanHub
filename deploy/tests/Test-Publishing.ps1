@@ -42,6 +42,25 @@ try {
         Check ($validated.Manifest.appId -eq 'leads') 'Configured leads release was blocked by a retired confirmation flag'
         Check ((Get-FileHash -LiteralPath $validated.Files['index.html']).Hash -eq (Get-FileHash -LiteralPath (Join-Path $preparedPage 'index.html')).Hash) 'Configured child page was modified'
     }
+    # A refresh of the tracked template also applies to existing local config files.
+    $preparedService=Join-Path $scratch 'service-source'
+    Put (Join-Path $preparedService 'server.py') 'print("fixture")'
+    & (Join-Path $deploy 'New-AppRelease.ps1') -PayloadPath $preparedService -Destination (Join-Path $scratch 'service-release') -AppId leads -Version service-v1 -Type service -EntryPoint server.py -SourceRevision fixture -DataMode external -HealthPath /healthz | Out-Null
+    $templateFile=Join-Path $fixture 'deploy/publish.example.json'
+    Write-AppReleaseJson $templateFile @{applications=@{leads=@{kind='release';releasePath='../service-release'}}}
+    $localProfiles=@{planhub=@{kind='portal';sourceRevision='test'}}
+    foreach($entry in @($null,@{kind='static'},@{kind='static';businessSourceConfirmed=$false})){
+        if($null -ne $entry){$localProfiles.leads=$entry}
+        Write-AppReleaseJson $config @{applications=$localProfiles}
+        $before=(Get-FileHash -LiteralPath $config).Hash
+        $migrated=& $publish -AppId leads -ConfigPath $config -NonInteractive -BuildOnly
+        Check ($migrated.version -eq 'service-v1') 'Missing or copied static profile must use the current release template'
+        Check ((Get-FileHash -LiteralPath $config).Hash -eq $before) 'Resolving effective defaults must preserve the local file'
+    }
+    $localProfiles.leads=@{kind='release';releasePath='../leads-current'}
+    Write-AppReleaseJson $config @{applications=$localProfiles}
+    $custom=& $publish -AppId leads -ConfigPath $config -NonInteractive -BuildOnly
+    Check ($custom.version -eq 'leads-current') 'Explicit local release path must override the tracked profile'
     Reject {& $publish -AppId unknown -ConfigPath $config -NonInteractive -BuildOnly}
     Reject {& $publish -AppId planhub -Action Deploy -ConfigPath $config -NonInteractive}
     Reject {& $publish -AppId '../outside' -ConfigPath $config -NonInteractive -BuildOnly}

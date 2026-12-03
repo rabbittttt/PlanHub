@@ -67,10 +67,34 @@
       }
     },
     "leads": {
-      "kind": "static"
+      "kind": "release",
+      "sourceRoot": "../声量线索",
+      "build": {
+        "command": "../.venv/Scripts/python.exe",
+        "args": [
+          "-B",
+          "scripts/build_release.py",
+          "--version",
+          "{version}",
+          "--destination",
+          "{output}"
+        ]
+      }
     },
     "boutique": {
-      "kind": "static"
+      "kind": "release",
+      "sourceRoot": "../精品附件",
+      "build": {
+        "command": "../.venv/Scripts/python.exe",
+        "args": [
+          "-B",
+          "scripts/build_release.py",
+          "--version",
+          "{version}",
+          "--destination",
+          "{output}"
+        ]
+      }
     },
     "vehicle-config": {
       "kind": "release",

@@ -78,10 +78,11 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
   for(const [id,app] of Object.entries(defaults.applications)){
     if(!app.useReleaseContract)continue;
     const contract=published[id];
-    if(contract?.type!=='service'||!contract.healthExpected||!Object.keys(contract.healthExpected).length)
+    const healthKeys=contract?.healthKeys??Object.keys(contract?.healthExpected??{});
+    if(contract?.type!=='service'||(!contract.healthText&&!healthKeys.length))
       throw new Error('缺少应用发布健康契约：'+id);
     Object.assign(app,{stripPrefix:contract.stripPrefix,healthPath:contract.healthPath,
-      healthExpected:contract.healthExpected,healthKeys:Object.keys(contract.healthExpected)});
+      healthText:contract.healthText,healthExpected:contract.healthExpected,healthKeys});
   }
   for(const id of new Set([...Object.keys(defaults.applications),...Object.keys(local.applications)])) {
     if(!/^[a-z][a-z0-9-]*$/.test(id)||['sop','api','assets','config','css','js','home','data','scripts','services','deploy','logs','tests'].includes(id))throw new Error('无效或保留的接入 ID: '+id);

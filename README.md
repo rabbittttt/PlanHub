@@ -43,7 +43,7 @@
 | quicklook | `../数据速查` | `/quicklook/` |
 | vehicle-config | `../配置管理` | `/vehicle-config/` |
 
-开发版在启动时从两个内网原项目运行 Python 服务，并通过各自的 `/healthz` 检查就绪状态。声量线索响应文本含 `ok`，精品附件响应 JSON 含 `{"ok":true,"app":"boutique"}`。
+开发版从声量线索和精品附件原项目启动 Python；发布版由 `发布应用.bat` 调用两个原项目的构建脚本，随包启动各自的服务。两种模式都通过 `/healthz` 检查就绪状态。声量线索响应文本含 `ok`，精品附件响应 JSON 含 `{"ok":true,"app":"boutique"}`。
 
 开发契约见[应用接入手册](docs/child-app-developer-guide.md)，协作边界见 [AGENTS.md](AGENTS.md)。
 

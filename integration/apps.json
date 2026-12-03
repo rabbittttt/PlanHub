@@ -85,10 +85,6 @@
       "type": "proxy",
       "target": "http://127.0.0.1:{port}",
       "rootRoutes": [],
-      "stripPrefix": true,
-      "healthPath": "/healthz",
-      "healthKeys": [],
-      "healthText": "ok",
       "start": {
         "cwd": "../声量线索",
         "command": "../.venv/Scripts/python.exe",
@@ -103,7 +99,8 @@
         "entries": [
           "serve_leads_dashboard.py"
         ]
-      }
+      },
+      "useReleaseContract": true
     },
     "vehicle-config": {
       "type": "proxy",
@@ -129,16 +126,6 @@
       "type": "proxy",
       "target": "http://127.0.0.1:{port}",
       "rootRoutes": [],
-      "stripPrefix": true,
-      "healthPath": "/healthz",
-      "healthKeys": [
-        "ok",
-        "app"
-      ],
-      "healthExpected": {
-        "ok": true,
-        "app": "boutique"
-      },
       "start": {
         "cwd": "../精品附件",
         "command": "../.venv/Scripts/python.exe",
@@ -153,7 +140,8 @@
         "entries": [
           "serve_boutique_dashboard.py"
         ]
-      }
+      },
+      "useReleaseContract": true
     }
   },
   "dataRoot": "../工作台数据"

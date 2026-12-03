@@ -84,7 +84,18 @@ if(-not $Action) {
 $explicitVersion=!!$Version
 if(-not $Version){$Version=Get-Date -Format 'yyyyMMdd-HHmmss-fff'}
 Assert-PublishVersion $Version
-$profile=Get-PublishValue (Get-PublishValue $config 'applications') $AppId ([pscustomobject]@{})
+$profile=Get-PublishValue (Get-PublishValue $config 'applications') $AppId
+# Old local files were copies of the template. A bare static entry has no machine-specific settings.
+$copiedStatic=(Get-PublishValue $profile 'kind') -eq 'static' -and @(
+    $profile.PSObject.Properties | Where-Object { $_.Name -notin @('kind','businessSourceConfirmed') }
+).Count -eq 0
+if($null -eq $profile -or $copiedStatic){
+    $defaults=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $defaultProfile=Get-PublishValue $defaults.applications $AppId
+    if($null -eq $profile -or (Get-PublishValue $defaultProfile 'kind') -in @('release','payload')){
+        $profile=$defaultProfile
+    }
+}
 $kind=[string](Get-PublishValue $profile 'kind' '')
 if(-not $ReleasePath){$ReleasePath=[string](Get-PublishValue $profile 'releasePath' '')}
 if(-not $ReleasePath -and -not $kind){

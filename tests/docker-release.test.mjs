@@ -15,18 +15,24 @@ import {loadAppIntegrations} from '../scripts/app-integrations.mjs';
 import {readRelease} from '../scripts/release-validation.mjs';
 import {validateRuntime,containerSpec,createContainerPortal,checkService} from '../scripts/container-runtime.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const profilePath=path.join(root,'deploy/publish.example.json');
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const json=(file,value)=>writeFile(file,JSON.stringify(value,null,2)+'\n');
 const config={schemaVersion:1,publicOrigin:'https://portal.internal',proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',sopSharedConfig:'config/shared_config.py',quicklookSourceBase:'shared'};
 async function temporary(t){const dir=await mkdtemp(path.join(os.tmpdir(),'planhub-docker-'));t.after(()=>rm(dir,{recursive:true,force:true}));return dir;}
-async function release(base,id,files,{type='static',healthPath='/'}={}){
+async function release(base,id,files,{type='static',healthPath='/',entryPoint=type==='static'?'index.html':'server.py'}={}){
   const directory=path.join(base,id);await mkdir(path.join(directory,'payload'),{recursive:true});const entries=[];
   for(const [name,text] of Object.entries(files)){
     const bytes=Buffer.from(text),file=path.join(directory,'payload',name);await mkdir(path.dirname(file),{recursive:true});await writeFile(file,bytes);
     entries.push({path:name,bytes:bytes.length,sha256:sha(bytes)});
   }
-  await json(path.join(directory,'app-release.json'),{schemaVersion:1,appId:id,version:'v1',type,basePath:`/${id}/`,entryPoint:type==='static'?'index.html':'server.py',sourceRevision:'fixture',dataMode:type==='static'?'stateless':'external',healthPath,files:entries});
+  await json(path.join(directory,'app-release.json'),{schemaVersion:1,appId:id,version:'v1',type,basePath:`/${id}/`,entryPoint,sourceRevision:'fixture',dataMode:type==='static'?'stateless':'external',healthPath,files:entries});
   return directory;
+}
+function dashboardRelease(base,id,page){
+  const entryPoint='serve_'+id+'_dashboard.py';
+  return release(base,id,{'index.html':page,[entryPoint]:'# fixture service','requirements.txt':'openpyxl>=3.1,<4\n'},
+    {type:'service',healthPath:'/healthz',entryPoint});
 }
 async function fakeRuntime(output,{requirements}){
   await mkdir(path.join(output,'node'),{recursive:true});await writeFile(path.join(output,'node/node.exe'),'fixture Node, never executed');
@@ -35,16 +41,16 @@ async function fakeRuntime(output,{requirements}){
 test('delivery packages unchanged releases, Windows runtime and Linux materials without Docker',async t=>{
   const base=await temporary(t);
   const portal=await release(base,'planhub',{'index.html':'portal','config/apps.json':JSON.stringify({groups:[{apps:[{id:'leads',enabled:true},{id:'boutique',enabled:true}]}]})});
-  const leads=await release(base,'leads',{'index.html':'original child page'}),before=await hashFile(path.join(leads,'app-release.json'));
-  const boutique=await release(base,'boutique',{'index.html':'boutique fixture'});
+  const leads=await dashboardRelease(base,'leads','original child page'),before=await hashFile(path.join(leads,'app-release.json'));
+  const boutique=await dashboardRelease(base,'boutique','boutique fixture');
   const destination=path.join(base,'delivery');
-  await buildDelivery([portal,leads,boutique],destination,{complete:true,collectRuntime:fakeRuntime});
+  await buildDelivery([portal,leads,boutique],destination,{complete:true,profilePath,collectRuntime:fakeRuntime});
   assert.equal(await hashFile(path.join(leads,'app-release.json')),before);
   const names=await readdir(destination);assert.ok(names.every(name=>/^[\x20-\x7e]+$/.test(name)));assert.ok(!names.includes('images.tar'));
   for(const name of ['prepare.cmd','preview.cmd','stop-preview.cmd','build-docker.cmd','start-docker.cmd','stop-docker.cmd','runtime','releases','launcher','docker'])assert.ok(names.includes(name));
   assert.ok(!(await readdir(path.join(destination,'launcher'))).includes('migrate-storage.py'));
   assert.ok(!names.includes('start.cmd')&&!names.includes('stop.cmd'));
-  const {manifest}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
+  const {manifest,releases,bindings}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
   for(const [name,hash] of Object.entries(manifest.files))assert.equal(await hashFile(path.join(destination,name)),hash);
   assert.deepEqual(manifest.applications,['planhub','leads','boutique']);assert.equal(manifest.complete,true);
   assert.equal(compose.services.leads.network_mode,'service:network');assert.equal(compose.services.leads.pull_policy,'never');
@@ -53,11 +59,19 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   assert.equal(await readFile(path.join(destination,'releases/leads/payload/index.html'),'utf8'),'original child page');
   assert.equal(await hashFile(path.join(destination,'releases/leads/app-release.json')),before);
   assert.equal(await readFile(path.join(destination,'releases/boutique/payload/index.html'),'utf8'),'boutique fixture');
+  assert.ok(manifest.files['runtime/python/python.exe']);
+  for(const id of ['leads','boutique']){
+    const release=releases[id];
+    const spec=containerSpec(id,bindings[id],config,{payload:release.payload});
+    assert.equal(spec.args[0],'-B');
+    assert.equal(path.normalize(spec.args[1]),path.join(release.payload,release.manifest.entryPoint));
+    assert.equal(await readFile(path.join(release.payload,'requirements.txt'),'utf8'),'openpyxl>=3.1,<4\n');
+  }
   assert.equal(compose.services.boutique.network_mode,'service:network');
   const dockerfile=await readFile(path.join(destination,'docker/leads.Dockerfile'),'utf8');
   assert.match(dockerfile,/COPY releases\/leads \.\/release/);assert.doesNotMatch(dockerfile,/runtime\/node|runtime\/python/);
   assert.match(await readFile(path.join(destination,'.dockerignore'),'utf8'),/^\*\*/);
-  await assert.rejects(buildDelivery([portal,leads,boutique],destination,{complete:true,collectRuntime:fakeRuntime}),/exists/);
+  await assert.rejects(buildDelivery([portal,leads,boutique],destination,{complete:true,profilePath,collectRuntime:fakeRuntime}),/exists/);
   await assert.rejects(buildDelivery([portal],path.join(base,'incomplete'),{complete:true,collectRuntime:fakeRuntime}),/Incomplete/);
   await writeFile(path.join(destination,'runtime/node/node.exe'),'corrupted');await assert.rejects(validateDelivery(destination),/damaged/);
   await writeFile(path.join(leads,'payload/index.html'),'tampered');
@@ -75,8 +89,8 @@ test('runtime failure publishes no completed folder and undeclared files fail va
 test('complete program-only update skips Windows environment collection and remains a valid Docker delivery',async t=>{
   const base=await temporary(t);
   const portal=await release(base,'planhub',{'index.html':'portal','config/apps.json':JSON.stringify({groups:[{apps:[{id:'leads',enabled:true}]}]})});
-  const leads=await release(base,'leads',{'index.html':'updated page'}),destination=path.join(base,'planhub-update');
-  await buildDelivery([portal,leads],destination,{complete:true,withoutRuntime:true,collectRuntime(){throw new Error('Program-only update must not collect an environment');}});
+  const leads=await dashboardRelease(base,'leads','updated page'),destination=path.join(base,'planhub-update');
+  await buildDelivery([portal,leads],destination,{complete:true,profilePath,withoutRuntime:true,collectRuntime(){throw new Error('Program-only update must not collect an environment');}});
   const {manifest}=await validateDelivery(destination,{requireComplete:true});
   assert.equal(manifest.runtimeMode,'reuse');assert.match(manifest.snapshotContractHash,/^[a-f0-9]{64}$/);
   assert.ok(!(await readdir(destination)).includes('runtime'));assert.ok(!Object.keys(manifest.files).some(name=>name.startsWith('runtime/')));
@@ -127,7 +141,7 @@ test('release validation rejects undeclared private data and checksum or case co
   await assert.rejects(readRelease(app,'leads'),/清单无效/);
 });
 test('container contracts keep original loopback, public prefix, external paths and required identities',async()=>{
-  const bindings=await loadRuntimeBindings(root);
+  const bindings=await loadRuntimeBindings(root,profilePath);
   assert.equal(validateRuntime(config),config);
   const embedded={...config,accountParentOrigin:'https://company.example'};
   assert.equal(validateRuntime(embedded),embedded);
@@ -138,9 +152,20 @@ test('container contracts keep original loopback, public prefix, external paths 
   const sop=containerSpec('sop',bindings.sop,config);assert.equal(sop.env.SOP_LOCAL_RELEASE_SECRET,config.sopSecret);assert.equal(sop.env.SOP_LOG_DIR,'/runtime/logs/sop');
   const vehicle=containerSpec('vehicle-config',bindings['vehicle-config'],config);assert.ok(vehicle.args.includes('--require-proxy-identity'));assert.equal(vehicle.env.VEHICLE_CONFIG_PROXY_SECRET,config.vehicleSecret);
   assert.equal(vehicle.data,'/runtime/shared/车型配置');
-  for(const settings of [config,{...config,databaseDirectory:'custom/db'}]){
+  for(const settings of [config,{...config,databaseDirectory:'custom/db',sharedDirectory:'alternate/shared'}]){
     const vehicleBinding=bindings['vehicle-config'];
     const expected=containerSpec('vehicle-config',vehicleBinding,settings).data;
+    for(const pathApi of [path.posix,path.win32]){
+      const runtime=pathApi===path.win32?'C:\\trial':'/runtime';
+      const options={vehicleBinding,pathApi,runtime};
+      const leads=containerSpec('leads',bindings.leads,settings,options);
+      const boutique=containerSpec('boutique',bindings.boutique,settings,options);
+      const shared=pathApi.join(runtime,settings.sharedDirectory);
+      assert.equal(leads.env.LEADS_SHARED_ROOT,shared);
+      assert.equal(pathApi.normalize(leads.env.BUZZ_DATA_ROOT),pathApi.join(runtime,settings.databaseDirectory??'data','buzz'));
+      assert.equal(leads.env.VEHICLE_CONFIG_DIR,containerSpec('vehicle-config',vehicleBinding,settings,options).data);
+      assert.equal(pathApi.normalize(boutique.env.BOUTIQUE_DATA_ROOT),pathApi.join(shared,'精品附件'));
+    }
     for(const appId of ['orderiq','forecast']){
       const consumer=containerSpec(appId,bindings[appId],settings,{vehicleBinding});
       assert.equal(consumer.env.VEHICLE_CONFIG_CAMPAIGN_DB,expected+'/campaigns/campaigns.sqlite3');

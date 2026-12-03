@@ -46,16 +46,17 @@ export function trustedActor(request,config){
 export function containerSpec(id,binding,config,{runtime='/runtime',payload='/app/release/payload',python='/usr/local/bin/python',pathApi=path.posix,vehicleBinding}={}){
   const localPath=value=>{privatePath('/runtime',value);return pathApi.join(runtime,...value.split('/'));};
   const shared=localPath(config.sharedDirectory);
+  const database=localPath(config.databaseDirectory??'data');
   function dataPath(appId,appBinding){
     if(!config.databaseDirectory&&appBinding?.sharedDataDirectory!==undefined){
       privatePath('/runtime',appBinding.sharedDataDirectory);
       return pathApi.join(shared,...appBinding.sharedDataDirectory.split('/'));
     }
-    return pathApi.join(localPath(config.databaseDirectory??'data'),appId);
+    return pathApi.join(database,appId);
   }
   const data=dataPath(id,binding);
   const vehicleData=dataPath('vehicle-config',vehicleBinding);
-  const tokens={payload,data,shared,runtime,vehicleData,host:'127.0.0.1',port:String(binding.port),basePath:`/${id}/`,publicOrigin:config.publicOrigin,publicHost:new URL(config.publicOrigin).hostname};
+  const tokens={payload,data,database,shared,runtime,vehicleData,host:'127.0.0.1',port:String(binding.port),basePath:`/${id}/`,publicOrigin:config.publicOrigin,publicHost:new URL(config.publicOrigin).hostname};
   const args=(binding.arguments??[]).map(v=>expand(v,tokens));
   const env={...process.env,PYTHONDONTWRITEBYTECODE:'1',PYTHONIOENCODING:'utf-8',PYTHONUNBUFFERED:'1'};
   for(const key of Object.keys(env))if(/^(SOP_.*|ORDER_DASHBOARD_.*|DATA_QUICKLOOK_.*|SALES_FORECAST_.*|SHARED_DATA_ROOT|PLANHUB_DATA_ROOT|VEHICLE_CONFIG_.*|PYTHONPATH|PYTHONHOME|PLANHUB_PYTHON_APP_ROOT)$/.test(key))delete env[key];
