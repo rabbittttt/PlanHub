@@ -52,10 +52,15 @@ test('reuse selects the newest verified included sibling and checks the new rele
 
 test('reused environment compatibility falls back to another verified sibling and otherwise asks for a complete runtime',async t=>{
   const f=await fixture(t);await f.delivery('planhub-100');await f.delivery('planhub-200');
+  await mkdir(path.join(f.base,'planhub-runtime'));await mkdir(path.join(f.base,'planhub-preview'));
   const delivery=await f.delivery('planhub-300',{mode:'reuse'}),checked=[];
   const runtime=await resolveWindowsRuntime(delivery,{probe:async runtime=>{checked.push(path.basename(runtime.packageRoot));if(path.basename(runtime.packageRoot)==='planhub-200')throw new Error('missing dependency: example');}});
   assert.equal(path.basename(runtime.packageRoot),'planhub-100');assert.deepEqual(checked,['planhub-200','planhub-100']);
-  await assert.rejects(resolveWindowsRuntime(delivery,{probe:async()=>{throw new Error('missing dependency: example');}}),/complete delivery[\s\S]*missing dependency: example/);
+  await assert.rejects(resolveWindowsRuntime(delivery,{probe:async()=>{throw new Error('missing dependency: example');}}),error=>{
+    assert.match(error.message,/complete delivery[\s\S]*planhub-200: missing dependency: example/);
+    assert.doesNotMatch(error.message,/planhub-(runtime|preview):/);
+    return true;
+  });
   const alone=await fixture(t),missing=await alone.delivery('planhub-100',{mode:'reuse'});
   await assert.rejects(resolveWindowsRuntime(missing),/No verified compatible sibling.*complete delivery/);
   await put(path.join(missing.root,'runtime/node/node.exe'),'unexpected');

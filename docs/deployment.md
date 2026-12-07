@@ -100,6 +100,12 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
 窗口会显示从请求停止旧服务到新版就绪的实际秒数。窗口关闭后，也可以在 `planhub-runtime/native-direct.json` 查 `switchSeconds`。若旧服务已停、新服务启动失败，请按窗口提示查看 `planhub-runtime/logs/`，解决问题后再次双击新包的 `preview.cmd`。
 
+**如果切换前提示 `Selected Python is missing dependency: scipy`**，说明 B 上可供复用的旧环境缺少新版需要的依赖。原来正在运行的预览此时仍可使用。
+
+1. 在 A 核对 `config.local/publish.json` 的 `runtimePython`。使用默认环境时，在工作台根目录运行 `..\.venv\Scripts\python.exe -c "import scipy; print(scipy.__version__)"`。若导入失败，用这个解释器按新版应用的依赖清单补齐依赖。
+2. 在 A 双击 `发布应用.bat`，选 **0**。打包完成后，把整个新版本文件夹复制到 B，与原有的 `planhub-runtime/` 并排放置。
+3. 保存旧看板上正在编辑的内容，双击**新完整包**里的 `preview.cmd`。它会使用自带的环境和 B 原有的数据目录。此次程序更新无需重跑 `prepare.cmd` 或复制业务数据。
+
 ### B 已运行 Docker 正式服务时更新程序
 
 - **更新程序**：A 选 `1`，把新包复制到 B。在新包双击 `build-docker.cmd`，构建成功、当前业务操作结束后再双击 `start-docker.cmd`，按第五步验收。若要切回 Windows 本机试运行，先由部署同事用完整包停止 Docker。

@@ -27,6 +27,8 @@ try{
     $null=Bundle 'planhub-300' 'reuse'
     $null=Bundle 'planhub-400' 'included' $false
     $reuse=Bundle 'planhub-500' 'reuse'
+    $null=Bundle 'planhub-runtime'
+    $null=Bundle 'planhub-preview'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $newer 'runtime/node/node.exe')) 'Reuse did not choose newest verified included sibling'
     Put (Join-Path $newer 'runtime/node/node.exe') 'damaged'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $older 'runtime/node/node.exe')) 'Damaged runtime did not fall back to older verified bundle'

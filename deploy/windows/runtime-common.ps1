@@ -56,7 +56,10 @@ function Resolve-PreviewNode {
     if((Get-PreviewRuntimeMode $manifest) -ceq 'included'){return (Test-PreviewRuntime -Delivery $Delivery -Manifest $manifest)}
     if(Test-Path -LiteralPath (Join-Path $Delivery 'runtime')){throw 'A runtime-reuse delivery must not contain runtime/.'}
     $parent=Split-Path -Parent $Delivery;Assert-PreviewRuntimeNoLink $parent
-    [string[]]$names=@(Get-ChildItem -LiteralPath $parent -Directory -Force|Where-Object {$_.Name -cmatch '^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$' -and $_.FullName -cne $Delivery}|ForEach-Object {$_.Name})
+    [string[]]$names=@(Get-ChildItem -LiteralPath $parent -Directory -Force|Where-Object {
+        $_.Name -cmatch '^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$' -and
+        $_.Name -notin @('planhub-runtime','planhub-preview') -and $_.FullName -cne $Delivery
+    }|ForEach-Object {$_.Name})
     [Array]::Sort($names,[StringComparer]::Ordinal);[Array]::Reverse($names)
     $rejected=New-Object 'Collections.Generic.List[string]'
     foreach($name in $names){

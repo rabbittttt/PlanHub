@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 const CHECKER=fileURLToPath(new URL('./check-windows-runtime.py',import.meta.url));
-const FULL_PACKAGE='Create a new complete delivery with its Windows runtime and copy it to B. No dependencies were installed or changed.';
+const FULL_PACKAGE='On A, verify the configured runtimePython has the required dependencies, then select 0 to build a new complete delivery. Copy that entire folder to B and run its preview.cmd. No dependencies were installed or changed.';
 const json=async file=>JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const safe=name=>typeof name==='string'&&!/[\\:*?"<>|\x00-\x1f]/.test(name)&&name.split('/').every(part=>part&&!part.startsWith('.')&&!/[. ]$/.test(part));
@@ -86,7 +86,10 @@ export async function resolveWindowsRuntime(delivery,{probe=probeWindowsRuntime}
   const localRuntime=path.join(packageRoot,'runtime');
   try{await lstat(localRuntime);throw new Error('A runtime-reuse delivery must not contain runtime/.');}catch(error){if(error.code!=='ENOENT')throw error;}
   const parent=path.dirname(packageRoot);await noLinks(parent);
-  const candidates=(await readdir(parent,{withFileTypes:true})).filter(entry=>entry.isDirectory()&&/^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry.name)&&path.join(parent,entry.name)!==packageRoot).map(entry=>entry.name).sort().reverse();
+  const candidates=(await readdir(parent,{withFileTypes:true})).filter(entry=>
+    entry.isDirectory()&&/^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry.name)&&
+    !/^planhub-(runtime|preview)$/i.test(entry.name)&&path.join(parent,entry.name)!==packageRoot
+  ).map(entry=>entry.name).sort().reverse();
   const rejected=[];
   const requirements=Object.values(delivery.releases).filter(release=>release.manifest.type==='service').map(release=>path.join(release.payload,'requirements.txt'));
   for(const name of candidates) {
