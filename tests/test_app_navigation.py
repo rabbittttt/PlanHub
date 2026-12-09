@@ -169,27 +169,25 @@ class AppNavigationTests(unittest.TestCase):
             'id': 'sop', 'name': 'SOP管理', 'url': '/custom-sop/', 'enabled': True, 'status': 'ready',
         })
         self.local_preview = True
-        index = '/custom-sop/api/reconcile'
-        self.json_responses[index] = {'rounds': [
-            {'id': 'b' * 32, 'name': '最新测试批次'}, {'id': 'a' * 32, 'name': '历史测试批次'},
-        ]}
-        return index, index + '/' + 'b' * 32
+        return '/custom-sop/api/reconcile/weekly/latest'
 
     def test_home_reconciliation_displays_latest_issues_in_source_order(self):
-        index, detail = self.register_reconciliation()
+        detail = self.register_reconciliation()
         key = 'sample-group'
         issues = [
             {'id': f'issue-{i}', 'type': 'source_conflict', 'severity': 'warning' if i == 0 else 'error',
              'title': f'核对项{i}', 'detail': f'核对详情{i}', 'group_key': key if i else None}
             for i in range(4)
         ]
-        self.json_responses[detail] = {'id': 'b' * 32, 'name': '最新测试批次', 'result': {
+        self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {
             'groups': [{'key': key, 'model': '测试车型', 'period': '2026-12'}], 'issues': issues,
         }}
         self.page.reload()
         panel = self.page.get_by_role('region', name='资料对账')
         panel.get_by_text('核对项0', exact=True).wait_for()
-        self.assertIn('最新测试批次', panel.inner_text())
+        self.assertIn('2026-12-07 周报', panel.inner_text())
+        self.assertIn('对账月份 2026-12、2027-02', panel.inner_text())
+        self.assertNotIn('2027-01', panel.inner_text())
         self.assertIn('测试车型', panel.inner_text())
         self.assertIn('2026-12', panel.inner_text())
         visible = panel.inner_text()
@@ -207,33 +205,36 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(toggle.get_attribute('aria-expanded'), 'true')
         toggle.click()
         self.assertNotIn('核对详情3', panel.inner_text())
-        for path in (index, detail):
-            identity = json.loads(unquote(self.reconcile_headers[path]))
-            self.assertEqual(identity['account'], 'local-debug')
-        self.assertEqual(self.counts['GET', index + '/' + 'a' * 32], 0)
+        identity = json.loads(unquote(self.reconcile_headers[detail]))
+        self.assertEqual(identity['account'], 'local-debug')
+        self.assertEqual(self.counts['GET', '/custom-sop/api/reconcile'], 0)
 
     def test_home_reconciliation_distinguishes_empty_and_failed_results(self):
-        index, detail = self.register_reconciliation()
-        self.json_responses[detail] = {'id': 'b' * 32, 'name': '最新测试批次', 'result': {'groups': [], 'issues': []}}
+        detail = self.register_reconciliation()
+        self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {'groups': [], 'issues': []}}
         self.status[detail] = 503
         self.page.reload()
         panel = self.page.get_by_role('region', name='资料对账')
         panel.get_by_text('暂时无法读取核对结果', exact=False).wait_for()
-        self.assertNotIn('本批次暂无异常', panel.inner_text())
+        self.assertNotIn('本期暂无异常', panel.inner_text())
         self.assertTrue(self.page.locator('#workbench-calendar').is_visible())
         self.status[detail] = 200
         panel.get_by_role('button', name='重试').click()
-        panel.get_by_text('本批次暂无异常', exact=False).wait_for()
-        self.json_responses[index] = {'rounds': []}
+        panel.get_by_text('本期暂无异常', exact=False).wait_for()
+        self.json_responses[detail]['months'] = []
         self.navigate('alpha')
         self.navigate('home')
-        panel.get_by_text('暂无对账批次', exact=False).wait_for()
-        self.assertNotIn('本批次暂无异常', panel.inner_text())
+        panel.get_by_text('本期暂无对账月份').wait_for()
+        self.json_responses[detail] = None
+        self.navigate('alpha')
+        self.navigate('home')
+        panel.get_by_text('暂无对账周报', exact=False).wait_for()
+        self.assertNotIn('本期暂无异常', panel.inner_text())
 
     def test_home_reconciliation_discards_results_after_account_changes(self):
-        index, detail = self.register_reconciliation()
+        detail = self.register_reconciliation()
         self.local_preview = False
-        self.json_responses[detail] = {'id': 'b' * 32, 'name': '账号甲批次', 'result': {'groups': [], 'issues': []}}
+        self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12'], 'result': {'groups': [], 'issues': []}}
         self.page.goto(self.origin + '/alpha/')
         self.page.evaluate("""() => {
             const frame = document.createElement('iframe');
@@ -244,11 +245,11 @@ class AppNavigationTests(unittest.TestCase):
         workbench = self.page.locator('#portal').element_handle().content_frame()
         panel = workbench.get_by_role('region', name='资料对账')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
-        self.assertEqual(self.counts['GET', index], 0)
+        self.assertEqual(self.counts['GET', detail], 0)
         send = """account => document.querySelector('#portal').contentWindow.postMessage(
             {account, roleCode: 1, roleName: '计划员'}, location.origin)"""
         self.page.evaluate(send, 'account-a')
-        panel.get_by_text('本批次暂无异常', exact=False).wait_for()
+        panel.get_by_text('本期暂无异常', exact=False).wait_for()
         self.assertEqual(json.loads(unquote(self.reconcile_headers[detail]))['account'], 'account-a')
         gate = self.delays['GET', detail] = threading.Event()
         with self.page.expect_request(lambda request: request.url.endswith(detail)):
@@ -256,8 +257,8 @@ class AppNavigationTests(unittest.TestCase):
         self.page.evaluate(send, '')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
         gate.set()
-        self.assertNotIn('本批次暂无异常', panel.inner_text())
-        self.assertNotIn('最新测试批次', panel.inner_text())
+        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.assertNotIn('2026-12-07 周报', panel.inner_text())
 
     def open_calendar(self, entries, subjects, *, catalog_status=200):
         self.config['groups'][0]['apps'].append({

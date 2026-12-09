@@ -66,27 +66,18 @@ export function createReconciliationPanel(panel, sop) {
         mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
         headers: { 'Sop-Frame-Identity': encodeURIComponent(JSON.stringify(identity)) }
       };
-      const url = sop.url + 'api/reconcile';
-      async function read(path) {
-        const response = await fetch(path, options);
-        if (!response.ok) throw new Error('Reconciliation unavailable');
-        return response.json();
-      }
-      const {rounds} = await read(url);
+      const response = await fetch(sop.url + 'api/reconcile/weekly/latest', options);
+      if (!response.ok) throw new Error('Reconciliation unavailable');
+      const report = await response.json();
       if (request !== controller) return;
-      if (!Array.isArray(rounds)) throw new Error('Invalid reconciliation index');
-      if (!rounds.length) {
-        status.textContent = '暂无对账批次';
+      if (report === null) {
+        status.textContent = '暂无对账周报';
         return;
       }
-      const round = rounds[0];
-      if (typeof round.id !== 'string' || !/^[\w-]+$/.test(round.id) || typeof round.name !== 'string' || !round.name.trim()) {
-        throw new Error('Invalid reconciliation round');
-      }
-      batch.textContent = '最新批次 · ' + round.name;
-      const {result} = await read(url + '/' + encodeURIComponent(round.id));
-      if (request !== controller) return;
-      if (!Array.isArray(result?.issues) || !Array.isArray(result.groups)) throw new Error('Invalid reconciliation result');
+      const {week_of: week, months, result} = report;
+      if (typeof week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(week) ||
+          !Array.isArray(months) || !months.every(month => typeof month === 'string' && /^\d{4}-\d{2}$/.test(month)) ||
+          !Array.isArray(result?.issues) || !Array.isArray(result.groups)) throw new Error('Invalid weekly reconciliation');
       const groups = new Map(result.groups.map(group => [group.key, group]));
       rows = result.issues.map(issue => {
         if (typeof issue.title !== 'string' || !issue.title.trim() || typeof issue.detail !== 'string') {
@@ -95,9 +86,10 @@ export function createReconciliationPanel(panel, sop) {
         const group = groups.get(issue.group_key);
         return {title: issue.title, detail: issue.detail, context: group ? [group.model, group.period].filter(Boolean).join(' · ') : ''};
       });
+      batch.textContent = week + ' 周报' + (months.length ? ' · 对账月份 ' + months.join('、') : '');
       renderRows();
       status.classList.toggle('has-issues', rows.length > 0);
-      status.textContent = rows.length ? `${rows.length} 项异常` : '本批次暂无异常';
+      status.textContent = rows.length ? `${rows.length} 项异常` : (months.length ? '本期暂无异常' : '本期暂无对账月份');
     } catch {
       if (request !== controller) return;
       status.textContent = '暂时无法读取核对结果';
