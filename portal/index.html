@@ -11,9 +11,9 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=fixed-sidebar-1">
+  <link rel="stylesheet" href="./css/portal.css?v=calendar-shortcuts-1">
   <script src="./js/frame-account.js?v=parent-origin-2"></script>
-  <script type="module" src="./js/portal.js?v=fixed-sidebar-1"></script>
+  <script type="module" src="./js/portal.js?v=calendar-shortcuts-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
@@ -36,42 +36,26 @@
       <div id="boot-state" class="empty-state" role="status"><span class="spinner"></span><h1>正在准备工作空间</h1><p>加载应用配置…</p></div>
       <section id="home-view" class="home-view page-width" hidden aria-labelledby="home-title">
         <h1 id="home-title">智选车计划部工作台</h1>
-        <div id="workflow-stages" role="group" aria-label="选择计划阶段"></div>
-        <div class="workflow-body">
-          <div class="workflow-aside">
-            <section class="workflow-panel" aria-labelledby="tasks-title">
-              <header class="panel-heading">
-                <h2 id="tasks-title">办事清单</h2>
-                <span id="selected-stage"></span>
-              </header>
-              <ul id="workflow-tasks" class="task-list"></ul>
-            </section>
-            <section class="workflow-panel" id="records-panel" aria-labelledby="records-title" hidden>
-              <h2 id="records-title">计划记录</h2>
-              <div id="plan-records"></div>
-            </section>
-          </div>
-          <section class="workflow-panel order-calendar" id="workbench-calendar" aria-labelledby="calendar-title">
-            <header class="calendar-heading">
-              <div><h2 id="calendar-title">订单日历</h2><p class="calendar-month" aria-live="polite"></p></div>
-              <div class="calendar-nav" role="group" aria-label="选择月份">
-                <button type="button" data-month-step="-1" aria-label="上个月">‹</button>
-                <button type="button" data-month-step="0">本月</button>
-                <button type="button" data-month-step="1" aria-label="下个月">›</button>
-              </div>
-            </header>
-            <table aria-labelledby="calendar-title">
-              <thead><tr><th scope="col">周次</th><th scope="col">一</th><th scope="col">二</th><th scope="col">三</th><th scope="col">四</th><th scope="col">五</th><th scope="col">六</th><th scope="col">日</th></tr></thead>
-              <tbody></tbody>
-            </table>
-            <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="calendar-retry" type="button" hidden>重试</button></div>
-            <section id="calendar-day-details" class="calendar-detail" aria-label="当日标注" hidden></section>
-          </section>
-        </div>
-        <section aria-labelledby="directory-title">
-          <h2 id="directory-title">全部应用</h2>
-          <ul id="home-apps" class="app-directory" aria-labelledby="directory-title"></ul>
+        <section class="order-calendar" id="workbench-calendar" aria-labelledby="calendar-title">
+          <header class="calendar-heading">
+            <div><h2 id="calendar-title">订单日历</h2><p class="calendar-month" aria-live="polite"></p></div>
+            <div class="calendar-nav" role="group" aria-label="选择月份">
+              <button type="button" data-month-step="-1" aria-label="上个月">‹</button>
+              <button type="button" data-month-step="0">本月</button>
+              <button type="button" data-month-step="1" aria-label="下个月">›</button>
+            </div>
+          </header>
+          <table aria-labelledby="calendar-title">
+            <thead><tr><th scope="col">周次</th><th scope="col">一</th><th scope="col">二</th><th scope="col">三</th><th scope="col">四</th><th scope="col">五</th><th scope="col">六</th><th scope="col">日</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="calendar-retry" type="button" hidden>重试</button></div>
+          <section id="calendar-day-details" class="calendar-detail" aria-label="当日标注" hidden></section>
         </section>
+        <nav class="home-directory" aria-labelledby="directory-title">
+          <h2 id="directory-title">应用入口</h2>
+          <ul id="home-apps" class="app-directory"></ul>
+        </nav>
       </section>
 
       <section id="app-view" class="app-view" hidden aria-labelledby="app-title">

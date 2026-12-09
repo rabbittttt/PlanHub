@@ -1,6 +1,5 @@
 import { validateConfig, routeFromHash, orderedApps } from './config.js';
 import { createOrderCalendar } from './order-calendar.js';
-import { stages } from './workflow.js';
 
 const $ = id => document.getElementById(id);
 const paths = {
@@ -94,78 +93,19 @@ function renderNavigation() {
     $('app-nav').append(link);
   }
 }
-function appEntry(app, className) {
-  if (app.status !== 'ready') return element('div', className);
-  const link = element('a', className);
-  link.href = `#/app/${app.id}`;
-  return link;
-}
-
-function taskEntry(app, title) {
-  const row = appEntry(app, 'task-entry');
-  const symbol = element('span', 'task-symbol');
-  symbol.append(icon(app.icon));
-  row.append(symbol, element('span', 'task-title', title));
-  const destination = element('span', 'task-destination', app.name);
-  if (app.status === 'ready') destination.append(icon('arrow'));
-  else destination.append(element('span', 'app-status', labels[app.status]));
-  row.append(destination);
-  return row;
-}
-
-function renderWorkflow() {
-  const apps = new Map(config.apps.map(app => [app.id, app]));
-  const stageGroup = $('workflow-stages');
-  function selectStage(stage, selectedButton) {
-    for (const button of stageGroup.children) {
-      button.setAttribute('aria-pressed', String(button === selectedButton));
-    }
-    $('selected-stage').textContent = stage.name;
-    const tasks = $('workflow-tasks');
-    tasks.replaceChildren();
-    for (const { title, appId } of stage.tasks) {
-      const app = apps.get(appId);
-      if (!app) continue;
-      const item = element('li');
-      item.append(taskEntry(app, title));
-      tasks.append(item);
-    }
-    if (!tasks.children.length) tasks.append(element('li', 'workflow-empty', '此阶段暂无已登记的办事入口'));
-  }
-  for (const [index, stage] of stages.entries()) {
-    const button = element('button', 'stage-card');
-    button.type = 'button';
-    button.setAttribute('aria-controls', 'workflow-tasks');
-    const number = element('span', 'stage-number', String(index + 1).padStart(2, '0'));
-    button.append(number, element('strong', 'stage-title', stage.name), element('span', 'stage-subjects', stage.subjects));
-    button.addEventListener('click', () => selectStage(stage, button));
-    stageGroup.append(button);
-  }
-  selectStage(stages[0], stageGroup.firstElementChild);
-  const sop = apps.get('sop');
-  if (sop) {
-    $('plan-records').append(taskEntry(sop, '查看版本与历史快照'));
-    $('records-panel').hidden = false;
-  }
-}
-
 function renderDirectory() {
   const list = $('home-apps');
   list.replaceChildren();
   for (const app of orderedApps(config.apps)) {
-    const ready = app.status === 'ready';
     const item = element('li');
-    const card = appEntry(app, 'app-card');
-    const symbol = element('span', 'app-symbol');
-    symbol.append(icon(app.icon));
-    card.append(symbol, element('h3', 'app-name', app.name));
-    if (ready) {
-      card.append(icon('arrow'));
+    if (app.status === 'ready') {
+      const link = element('a', 'app-entry');
+      link.href = `#/app/${app.id}`;
+      link.append(icon(app.icon), element('span', '', app.name));
+      item.append(link);
     } else {
-      card.append(element('span', 'app-status', labels[app.status]));
+      item.append(element('span', 'app-unavailable', `${app.name} · ${labels[app.status]}`));
     }
-    if (app.description) card.append(element('p', 'app-description', app.description));
-    item.append(card);
     list.append(item);
   }
 }
@@ -323,7 +263,6 @@ async function boot() {
     if (brandName.textContent !== shortName) brandName.textContent = shortName;
     $('home-title').textContent = config.platform.name;
     renderNavigation();
-    renderWorkflow();
     calendar = createOrderCalendar($('workbench-calendar'), config.apps.find(app => app.id === 'orderiq'));
     renderDirectory();
     $('boot-state').hidden = true;

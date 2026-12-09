@@ -125,80 +125,37 @@ class AppNavigationTests(unittest.TestCase):
             dict(apps[0], id='paused', name='Paused', status='maintenance', url='/paused/'),
             dict(apps[0], id='hidden', name='Hidden', enabled=False, url='/hidden/'),
         ])
+        apps[1]['order'] = 1
         self.page.reload()
         home = self.page.locator('#home-view')
         home.wait_for(state='visible')
-        self.assertEqual(home.locator('h1').inner_text(), self.config['platform']['name'])
-        directory = home.locator('#home-apps')
-        cards = directory.get_by_role('listitem')
-        self.assertEqual(cards.count(), 4)
-        for app in apps:
-            if app['enabled']:
-                card = cards.filter(has=self.page.get_by_role('heading', name=app['name'], exact=True))
-                self.assertIn(app['description'], card.inner_text())
-                if app['status'] != 'ready':
-                    self.assertEqual(card.get_by_role('link').count(), 0)
-                    self.assertIn({'pending': '待接入', 'maintenance': '维护中'}[app['status']], card.inner_text())
-        self.assertEqual(home.get_by_role('heading', name='Hidden', exact=True).count(), 0)
+        self.assertEqual(home.get_by_role('heading', level=1).inner_text(), self.config['platform']['name'])
+        self.assertEqual(home.get_by_role('heading', level=2).all_inner_texts(), ['订单日历', '应用入口'])
+        directory = home.get_by_role('navigation', name='应用入口')
+        items = directory.get_by_role('listitem')
+        self.assertEqual(items.all_inner_texts(),
+                         ['beta', 'alpha', 'pending · 待接入', 'Paused · 维护中'])
         links = directory.get_by_role('link')
-        self.assertEqual([item.get_attribute('href') for item in links.all()], ['#/app/alpha', '#/app/beta'])
-        self.assertNotRegex(home.inner_text(), r'(?i)demo|演示')
-        for stage in home.locator('#workflow-stages').get_by_role('button').all():
-            stage.click()
-            self.assertEqual(home.locator('#workflow-tasks').get_by_role('link').count(), 0)
+        self.assertEqual([item.get_attribute('href') for item in links.all()], ['#/app/beta', '#/app/alpha'])
+        for link in links.all():
+            self.assertTrue(link.locator('svg[aria-hidden="true"]').is_visible())
+        calendar = home.get_by_role('region', name='订单日历')
+        for width, height in ((1440, 960), (390, 844)):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({'width': width, 'height': height})
+                calendar_bounds = calendar.bounding_box()
+                self.assertGreaterEqual(directory.bounding_box()['y'], calendar_bounds['y'] + calendar_bounds['height'])
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+        first, second, third = [items.nth(i).bounding_box() for i in range(3)]
+        self.assertAlmostEqual(first['y'], second['y'], delta=1)
+        self.assertGreater(second['x'], first['x'])
+        self.assertAlmostEqual(third['x'], first['x'], delta=1)
+        self.assertGreaterEqual(third['y'], first['y'] + first['height'])
         links.first.focus()
         self.page.keyboard.press('Enter')
-        self.page.wait_for_url('**/#/app/alpha')
+        self.page.wait_for_url('**/#/app/beta')
         self.page.wait_for_selector('#frame-overlay', state='hidden')
-        self.assertEqual(self.page.locator('iframe:visible').get_attribute('data-app'), 'alpha')
-
-    def test_workflow_stages_show_distinct_tasks_and_registered_app_links(self):
-        apps = [
-            {'id': app_id, 'name': app_id, 'url': f'/{app_id}/', 'enabled': True, 'status': 'ready'}
-            for app_id in ('sop', 'orderiq', 'forecast', 'quicklook', 'leads', 'vehicle-config')
-        ]
-        self.config['groups'][0]['apps'] = apps
-        self.page.reload()
-        self.page.locator('#home-view').wait_for(state='visible')
-        stages = self.page.locator('#workflow-stages').get_by_role('button')
-        tasks = self.page.locator('#workflow-tasks')
-        self.assertEqual(stages.count(), 4)
-        self.assertEqual(stages.locator('.stage-number').all_inner_texts(), ['01', '02', '03', '04'])
-        self.assertEqual(stages.locator('svg, img, [data-icon]').count(), 0)
-        allowed = {f"#/app/{app['id']}" for app in apps}
-        task_card = self.page.get_by_role('region', name='办事清单')
-        record_card = self.page.locator('#records-panel')
-        calendar = self.page.locator('#workbench-calendar')
-        seen_tasks = set()
-        for stage in stages.all():
-            stage.click()
-            task_text = tasks.inner_text().strip()
-            self.assertTrue(task_text)
-            self.assertNotIn(task_text, seen_tasks)
-            seen_tasks.add(task_text)
-            left_bottom = record_card.evaluate('el => el.getBoundingClientRect().bottom')
-            right = calendar.bounding_box()
-            self.assertAlmostEqual(task_card.bounding_box()['y'], right['y'], delta=1)
-            self.assertAlmostEqual(left_bottom, right['y'] + right['height'], delta=1)
-            self.assertEqual(tasks.get_by_role('checkbox').count(), 0)
-            links = tasks.get_by_role('link')
-            self.assertGreater(links.count(), 0)
-            for link in links.all():
-                self.assertIn(link.get_attribute('href'), allowed)
-        self.assertEqual(self.page.get_by_role('heading', name='月份参考').count(), 0)
-        self.page.set_viewport_size({'width': 390, 'height': 844})
-        record_bounds = record_card.bounding_box()
-        self.assertLess(task_card.evaluate('el => el.getBoundingClientRect().bottom'), record_bounds['y'])
-        self.assertLess(record_bounds['y'] + record_bounds['height'], calendar.bounding_box()['y'])
-        records = self.page.locator('#plan-records')
-        self.assertEqual(records.get_by_role('link').first.get_attribute('href'), '#/app/sop')
-        next(app for app in apps if app['id'] == 'sop')['status'] = 'maintenance'
-        self.page.reload()
-        self.page.locator('#home-view').wait_for(state='visible')
-        self.assertEqual(records.get_by_role('link').count(), 0)
-        for stage in stages.all():
-            stage.click()
-            self.assertEqual(tasks.locator('a[href="#/app/sop"]').count(), 0)
+        self.assertEqual(self.page.locator('iframe:visible').get_attribute('data-app'), 'beta')
 
     def open_calendar(self, entries, subjects, *, catalog_status=200):
         self.config['groups'][0]['apps'].append({
