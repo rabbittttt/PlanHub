@@ -10,7 +10,7 @@ import unittest
 from collections import Counter
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 try:
     from playwright.sync_api import sync_playwright
@@ -37,6 +37,8 @@ class AppNavigationTests(unittest.TestCase):
         self.status = {}
         self.delays = {}
         self.json_responses = {}
+        self.local_preview = False
+        self.reconcile_headers = {}
         owner = self
         self.config = {'platform': {'name': 'Fixture portal', 'defaultApp': 'home', 'loadTimeoutMs': 1000},
                   'groups': [{'id': 'test', 'name': 'Fixture apps', 'apps': [
@@ -62,6 +64,8 @@ class AppNavigationTests(unittest.TestCase):
                 path = urlsplit(self.path).path
                 method = 'HEAD' if head else 'GET'
                 owner.counts[method, path] += 1
+                if '/api/reconcile' in path:
+                    owner.reconcile_headers[path] = self.headers.get('Sop-Frame-Identity')
                 gate = owner.delays.get((method, path))
                 if gate:
                     gate.wait(3)
@@ -82,6 +86,8 @@ class AppNavigationTests(unittest.TestCase):
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
+                if path == '/config/apps.json' and owner.local_preview:
+                    self.send_header('PlanHub-Local-Preview', '1')
                 self.end_headers()
                 if not head:
                     try:
@@ -130,7 +136,8 @@ class AppNavigationTests(unittest.TestCase):
         home = self.page.locator('#home-view')
         home.wait_for(state='visible')
         self.assertEqual(home.get_by_role('heading', level=1).inner_text(), self.config['platform']['name'])
-        self.assertEqual(home.get_by_role('heading', level=2).all_inner_texts(), ['订单日历', '应用入口'])
+        self.assertEqual(home.get_by_role('heading', level=2).all_inner_texts(), ['资料对账', '订单日历', '应用入口'])
+        self.assertIn('SOP管理暂不可用', home.get_by_role('region', name='资料对账').inner_text())
         directory = home.get_by_role('navigation', name='应用入口')
         items = directory.get_by_role('listitem')
         self.assertEqual(items.all_inner_texts(),
@@ -156,6 +163,101 @@ class AppNavigationTests(unittest.TestCase):
         self.page.wait_for_url('**/#/app/beta')
         self.page.wait_for_selector('#frame-overlay', state='hidden')
         self.assertEqual(self.page.locator('iframe:visible').get_attribute('data-app'), 'beta')
+
+    def register_reconciliation(self):
+        self.config['groups'][0]['apps'].append({
+            'id': 'sop', 'name': 'SOP管理', 'url': '/custom-sop/', 'enabled': True, 'status': 'ready',
+        })
+        self.local_preview = True
+        index = '/custom-sop/api/reconcile'
+        self.json_responses[index] = {'rounds': [
+            {'id': 'b' * 32, 'name': '最新测试批次'}, {'id': 'a' * 32, 'name': '历史测试批次'},
+        ]}
+        return index, index + '/' + 'b' * 32
+
+    def test_home_reconciliation_displays_latest_issues_in_source_order(self):
+        index, detail = self.register_reconciliation()
+        key = 'sample-group'
+        issues = [
+            {'id': f'issue-{i}', 'type': 'source_conflict', 'severity': 'warning' if i == 0 else 'error',
+             'title': f'核对项{i}', 'detail': f'核对详情{i}', 'group_key': key if i else None}
+            for i in range(4)
+        ]
+        self.json_responses[detail] = {'id': 'b' * 32, 'name': '最新测试批次', 'result': {
+            'groups': [{'key': key, 'model': '测试车型', 'period': '2026-12'}], 'issues': issues,
+        }}
+        self.page.reload()
+        panel = self.page.get_by_role('region', name='资料对账')
+        panel.get_by_text('核对项0', exact=True).wait_for()
+        self.assertIn('最新测试批次', panel.inner_text())
+        self.assertIn('测试车型', panel.inner_text())
+        self.assertIn('2026-12', panel.inner_text())
+        visible = panel.inner_text()
+        self.assertLess(visible.index('核对项0'), visible.index('核对项1'))
+        self.assertLess(visible.index('核对项1'), visible.index('核对项2'))
+        self.assertNotIn('核对项3', panel.inner_text())
+        for width, height in ((1440, 960), (390, 844)):
+            self.page.set_viewport_size({'width': width, 'height': height})
+            bounds = panel.bounding_box()
+            self.assertGreaterEqual(self.page.locator('#workbench-calendar').bounding_box()['y'], bounds['y'] + bounds['height'])
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+        toggle = panel.locator('button[aria-expanded]')
+        toggle.click()
+        panel.get_by_text('核对详情3', exact=True).wait_for()
+        self.assertEqual(toggle.get_attribute('aria-expanded'), 'true')
+        toggle.click()
+        self.assertNotIn('核对详情3', panel.inner_text())
+        for path in (index, detail):
+            identity = json.loads(unquote(self.reconcile_headers[path]))
+            self.assertEqual(identity['account'], 'local-debug')
+        self.assertEqual(self.counts['GET', index + '/' + 'a' * 32], 0)
+
+    def test_home_reconciliation_distinguishes_empty_and_failed_results(self):
+        index, detail = self.register_reconciliation()
+        self.json_responses[detail] = {'id': 'b' * 32, 'name': '最新测试批次', 'result': {'groups': [], 'issues': []}}
+        self.status[detail] = 503
+        self.page.reload()
+        panel = self.page.get_by_role('region', name='资料对账')
+        panel.get_by_text('暂时无法读取核对结果', exact=False).wait_for()
+        self.assertNotIn('本批次暂无异常', panel.inner_text())
+        self.assertTrue(self.page.locator('#workbench-calendar').is_visible())
+        self.status[detail] = 200
+        panel.get_by_role('button', name='重试').click()
+        panel.get_by_text('本批次暂无异常', exact=False).wait_for()
+        self.json_responses[index] = {'rounds': []}
+        self.navigate('alpha')
+        self.navigate('home')
+        panel.get_by_text('暂无对账批次', exact=False).wait_for()
+        self.assertNotIn('本批次暂无异常', panel.inner_text())
+
+    def test_home_reconciliation_discards_results_after_account_changes(self):
+        index, detail = self.register_reconciliation()
+        self.local_preview = False
+        self.json_responses[detail] = {'id': 'b' * 32, 'name': '账号甲批次', 'result': {'groups': [], 'issues': []}}
+        self.page.goto(self.origin + '/alpha/')
+        self.page.evaluate("""() => {
+            const frame = document.createElement('iframe');
+            frame.id = 'portal';
+            frame.src = '/#/home';
+            document.body.append(frame);
+        }""")
+        workbench = self.page.locator('#portal').element_handle().content_frame()
+        panel = workbench.get_by_role('region', name='资料对账')
+        panel.get_by_text('等待门户账号', exact=False).wait_for()
+        self.assertEqual(self.counts['GET', index], 0)
+        send = """account => document.querySelector('#portal').contentWindow.postMessage(
+            {account, roleCode: 1, roleName: '计划员'}, location.origin)"""
+        self.page.evaluate(send, 'account-a')
+        panel.get_by_text('本批次暂无异常', exact=False).wait_for()
+        self.assertEqual(json.loads(unquote(self.reconcile_headers[detail]))['account'], 'account-a')
+        gate = self.delays['GET', detail] = threading.Event()
+        with self.page.expect_request(lambda request: request.url.endswith(detail)):
+            self.page.evaluate(send, 'account-b')
+        self.page.evaluate(send, '')
+        panel.get_by_text('等待门户账号', exact=False).wait_for()
+        gate.set()
+        self.assertNotIn('本批次暂无异常', panel.inner_text())
+        self.assertNotIn('最新测试批次', panel.inner_text())
 
     def open_calendar(self, entries, subjects, *, catalog_status=200):
         self.config['groups'][0]['apps'].append({

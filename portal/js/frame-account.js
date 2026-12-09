@@ -40,6 +40,7 @@ window.planHubFrameAccount = (() => {
     useLocalPreview() {
       if (window.parent === window) update({account:'local-debug', roleCode:'debug', roleName:'本地调试'});
     },
+    get current() { return identity && {...identity}; },
     send(frame) {
       frame.postMessage(identity || {account:'', roleCode:'', roleName:''}, location.origin);
     }

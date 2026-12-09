@@ -1,4 +1,5 @@
 import { validateConfig, routeFromHash, orderedApps } from './config.js';
+import { createReconciliationPanel } from './reconciliation.js';
 import { createOrderCalendar } from './order-calendar.js';
 
 const $ = id => document.getElementById(id);
@@ -29,7 +30,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   $('main').focus();
 });
 const labels = { ready: '已接入', pending: '待接入', maintenance: '维护中' };
-let config, calendar, current = 'home', sequence = 0, controller, timer, activeFrame;
+let config, calendar, reconciliation, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 
 const accountApps = new Set(['sop', 'vehicle-config']);
@@ -38,7 +39,10 @@ function deliverFrameAccount(entry) {
     window.planHubFrameAccount.send(entry.node.contentWindow);
   }
 }
-window.addEventListener('planhub-account-change', () => appFrames.forEach(deliverFrameAccount));
+window.addEventListener('planhub-account-change', () => {
+  appFrames.forEach(deliverFrameAccount);
+  if (current === 'home') void reconciliation?.refresh();
+});
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -240,10 +244,12 @@ function navigate() {
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
   if (app) {
+    reconciliation.hide();
     calendar.hide();
     openApp(app);
   } else {
     stopLoading();
+    void reconciliation.refresh();
     void calendar.refresh();
   }
 }
@@ -263,6 +269,7 @@ async function boot() {
     if (brandName.textContent !== shortName) brandName.textContent = shortName;
     $('home-title').textContent = config.platform.name;
     renderNavigation();
+    reconciliation = createReconciliationPanel($('reconciliation-panel'), config.apps.find(app => app.id === 'sop'));
     calendar = createOrderCalendar($('workbench-calendar'), config.apps.find(app => app.id === 'orderiq'));
     renderDirectory();
     $('boot-state').hidden = true;
@@ -280,5 +287,8 @@ window.addEventListener('hashchange', navigate);
 boot();
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && current === 'home') void calendar?.refresh();
+  if (document.visibilityState === 'visible' && current === 'home') {
+    void reconciliation?.refresh();
+    void calendar?.refresh();
+  }
 });

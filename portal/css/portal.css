@@ -63,8 +63,25 @@ h1,h2,h3,h4,p{margin:0}
 main{min-width:0}
 .home-view{display:flex;flex-direction:column;gap:18px;min-height:100dvh;padding-block:24px 12px}
 #home-title{font-size:var(--type-title);font-weight:700;line-height:1.45}
-.order-calendar{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);container-type:inline-size;font-variant-numeric:tabular-nums}
-.order-calendar h2{font-size:var(--type-section);font-weight:650}
+.order-calendar,.reconciliation-panel{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);container-type:inline-size;font-variant-numeric:tabular-nums}
+.reconciliation-header{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.reconciliation-batch,.reconciliation-status,.issue-context{color:var(--muted);font-size:var(--type-note);overflow-wrap:anywhere}
+.reconciliation-batch:empty{display:none}
+.reconciliation-status{margin-inline-start:auto}
+.reconciliation-status.has-issues{color:var(--amber);font-weight:650}
+#reconciliation-issues{list-style:none;margin:12px 0 0;padding:0}
+#reconciliation-issues li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:2px 18px;border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
+#reconciliation-issues strong{grid-column:1;grid-row:1;font-weight:600}
+#reconciliation-issues .issue-context{grid-column:1;grid-row:2}
+#reconciliation-issues p{grid-column:2;grid-row:1 / span 2;align-self:center}
+.reconciliation-toggle{background:transparent;border:0;color:var(--accent-hover);font-size:13px;min-height:36px;padding:4px 0}
+.reconciliation-toggle:hover{text-decoration:underline}
+@container (max-width:520px){
+  #reconciliation-issues li{display:flex;flex-direction:column}
+  #reconciliation-issues p{align-self:start;margin-top:2px}
+  .reconciliation-toggle{min-height:44px}
+}
+.order-calendar h2,.reconciliation-panel h2{font-size:var(--type-section);font-weight:650}
 .calendar-heading,.calendar-nav,.calendar-feedback{display:flex;align-items:center;gap:8px}
 .calendar-heading{justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
 .calendar-month,.calendar-status,.calendar-source{color:var(--muted);font-size:var(--type-note)}
@@ -134,6 +151,7 @@ button.calendar-day:hover,button.calendar-day[aria-expanded="true"]{background:v
   :root{--sidebar-width:48px;--page-gutter:10px;--radius:16px}
   .home-view{gap:12px;padding-block:16px 8px}
   .order-calendar{padding:12px 8px}
+  .reconciliation-panel{padding:12px}
   .home-directory{padding:12px}
   .app-directory{grid-template-columns:repeat(2,minmax(0,1fr))}
   .app-entry,.app-unavailable{padding:8px;gap:6px}
