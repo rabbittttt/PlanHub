@@ -146,9 +146,8 @@ if(-not $Snapshot){
         $sourceFile=Join-Path $source 'config.json';No-Link $sourceFile
         $settings=Read-Json $sourceFile
         if($settings.PSObject.Properties['preview']){throw 'Use the original runtime configuration, not a snapshot configuration.'}
-        foreach($name in @('sharedDirectory','sopSharedConfig','quicklookSourceBase')){$null=Source-Path $settings.$name}
+        foreach($name in @('sharedDirectory','quicklookSourceBase')){$null=Source-Path $settings.$name}
         if(-not(Test-Path -LiteralPath (Source-Path $settings.sharedDirectory) -PathType Container)){throw 'Prepare the shared data directory first.'}
-        if('sop' -in $manifest.applications -and -not(Test-Path -LiteralPath (Source-Path $settings.sopSharedConfig) -PathType Leaf)){throw 'Provide the real shared_config.py before startup.'}
         Native 'switch' $source (Actor)
         Write-Host ('当前使用的数据目录：'+$source)
         Open-ReadyPreview
@@ -185,7 +184,7 @@ try{
     }
     if($null -ne $state -and -not $RefreshSnapshot -and $UpdateMode -eq 'Keep'){
         if((@($state.applications|Sort-Object) -join ',') -cne (@($manifest.applications|Sort-Object) -join ',')){throw 'The enabled applications changed. Existing trial data was retained. Explicitly choose 2 / -RefreshSnapshot to create a separate snapshot.'}
-        foreach($name in @('sharedDirectory','sopSharedConfig','quicklookSourceBase')){Relative-Path ([string]$previewConfig.$name)}
+        foreach($name in @('sharedDirectory','quicklookSourceBase')){Relative-Path ([string]$previewConfig.$name)}
         Snapshot-Contract $state $manifest $runtime
         Write-Host ('Reusing local snapshot: '+$runtime)
         $legacyPort=$previewConfig.port -eq 4174 -and $previewConfig.publicOrigin -ceq 'http://127.0.0.1:4174'
@@ -225,25 +224,27 @@ try{
             $deployment=Read-Json $deploymentState
             if($null -eq $deployment.PSObject.Properties['running'] -or $deployment.running -cne $false){throw 'Stop formal Docker services with the Docker delivery stop script before copying data. Native preview does not require Docker.'}
         }
-        $shared=Source-Path $settings.sharedDirectory;$rules=Source-Path $settings.sopSharedConfig
+        $shared=Source-Path $settings.sharedDirectory
+        $rules=if($settings.PSObject.Properties['sopSharedConfig']){Source-Path $settings.sopSharedConfig}
         $null=Source-Path $settings.quicklookSourceBase
         $base=[string]$settings.quicklookSourceBase
         $databaseDirectory=if($null -ne $settings.PSObject.Properties['databaseDirectory']){[string]$settings.databaseDirectory}else{'data'}
         Source-Path $databaseDirectory | Out-Null
         if($base -cne $settings.sharedDirectory -and -not $base.StartsWith(([string]$settings.sharedDirectory)+'/',[StringComparison]::Ordinal) -and $base -cne $databaseDirectory -and -not $base.StartsWith($databaseDirectory+'/',[StringComparison]::Ordinal)){throw 'quicklookSourceBase must stay within the copied sharedDirectory or databaseDirectory (legacy default: data) for native preview.'}
-        if(-not(Test-Path -LiteralPath $rules -PathType Leaf)){throw 'Place the real shared_config.py at the configured source path before preview.'}
         if(-not(Test-Path -LiteralPath $shared -PathType Container)){throw 'Prepare the shared data directory before preview.'}
         $data=Join-Path $source $databaseDirectory
-        Assert-CopyTree $shared;Assert-CopyTree $data;No-Link $rules
+        Assert-CopyTree $shared;Assert-CopyTree $data;if($rules){No-Link $rules}
         $snapshotName='snapshot-'+[Guid]::NewGuid().ToString('N')
         $runtime=Join-Path $previewRoot $snapshotName
         [void][IO.Directory]::CreateDirectory($runtime)
         Write-Host 'Copying rules, shared inputs and application data into a local test snapshot...'
         Copy-Tree $shared (Join-Path $runtime $settings.sharedDirectory)
         Copy-Tree $data (Join-Path $runtime $databaseDirectory)
-        $targetRules=Join-Path $runtime $settings.sopSharedConfig
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $targetRules))
-        Copy-Item -LiteralPath $rules -Destination $targetRules -Force
+        if($rules -and (Test-Path -LiteralPath $rules -PathType Leaf)){
+            $targetRules=Join-Path $runtime $settings.sopSharedConfig
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $targetRules))
+            Copy-Item -LiteralPath $rules -Destination $targetRules -Force
+        }
         $settings.publicOrigin='http://127.0.0.1:4173';$settings.listenAddress='127.0.0.1';$settings.port=4173
         $settings.proxySecret=Secret;$settings.sopSecret=Secret;$settings.vehicleSecret=Secret
         $settings|Add-Member -NotePropertyName preview -NotePropertyValue ([pscustomobject]@{schemaVersion=1;user=$user;sourceDirectory=$source;createdAt=[DateTime]::UtcNow.ToString('o')})

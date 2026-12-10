@@ -45,7 +45,7 @@ planhub/
 │  └─ delivery.json             本包的应用版本和文件校验清单
 └─ planhub-runtime/             B 上长期保留，后续版本共用
    ├─ config.json               B 的运行配置，第四步在这里填公司访问地址
-   ├─ config/shared_config.py   首次放入的业务规则文件
+   ├─ config/shared_config.py   车型配置可选的订单脚本发布目标
    ├─ shared/                   部门共享 Excel 及业务子目录
    ├─ database/                 各应用保存的记录，按应用分目录
    └─ logs/                     prepare.cmd 创建目录，服务运行后写入日志
@@ -57,7 +57,7 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
    | 从哪里取 | 放到 B 的哪里 |
    |---|---|
-   | A 的 `../订单分析/scripts/config/shared_config.py`（车型配置发布、SOP 读取的规则原件） | `planhub-runtime/config/shared_config.py`（默认位置，由 `config.json` 的 `sopSharedConfig` 指定） |
+   | A 的 `../订单分析/scripts/config/shared_config.py`（车型配置可选的订单脚本发布目标） | `planhub-runtime/config/shared_config.py`（默认位置，由 `config.json` 的 `sopSharedConfig` 指定） |
    | 部门共享 Excel 及其业务子目录；A 上默认在 `../工作台数据/shared/` | 将目录**里面的内容**放到 `planhub-runtime/shared/`，保留子目录名，包括预留的 `原始销量/` |
    | 需要带到 B 的应用记录；A 上在 `../工作台数据/database/` | 停止写入源数据的服务并备份，再把所需应用子目录放到 `planhub-runtime/database/`。跳过 SOP 的 `service.json`、`service.pid`。从空数据开始的应用保留空目录即可 |
 
@@ -126,3 +126,5 @@ A 的交付包在 `delivery.json` 的 `versions` 列出应用版本。B 使用�
 1. 在 A 打开 `config.local/publish.json`（如果已有），找到对应应用 ID。声量线索和精品附件默认均使用 `kind: release`。若仍是 `kind: static`，按下一项更新该应用，保留其他应用的本机设置。
 2. 双击 `接入新网页.bat`，输入原 ID，确认更新。若动态开发入口已经验证，在“沿用当前开发接入，只配置发布？”处回车；若本机仍使用旧静态入口，选 `n` 并按源码中的《工作台网页接入手册》第三节更新。发布来源可选原项目构建或已有标准包，已有正确构建配置时也可沿用。新动态包应包含同版后端、前端及 `payload/requirements.txt`，可在 Windows 及 Linux 的发布环境中运行。
 3. 核对包内启动参数、环境变量后保存。向导将应用的发布配置保存在 A 的 `config.local/publish.json`。B 的机器配置在运行 `prepare.cmd` 时准备。现在回到第一步；打包范围包括全部已启用的入口，状态为 `pending` 的也会参与打包。
+
+SOP 从车型配置数据目录的 `rules/rules.sqlite3` 只读已发布的代际合并规则。

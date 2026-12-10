@@ -43,11 +43,11 @@ function localSopUserHeader() {
 
 export function previewOptions(args=process.argv.slice(2),{root=ROOT}={}) {
   const {values}=parseArgs({args,options:{
-    'sop-source':{type:'string'},'seed-from':{type:'string'},'data-root':{type:'string'},'shared-config':{type:'string'},
+    'sop-source':{type:'string'},'seed-from':{type:'string'},'data-root':{type:'string'},'vehicle-rules-db':{type:'string'},
     snapshot:{type:'boolean'},demo:{type:'boolean'},
     port:{type:'string'},'backend-port':{type:'string'},help:{type:'boolean'}
   },strict:true,allowPositionals:false});
-  for(const name of ['sop-source','seed-from','data-root','shared-config'])if(values[name]!==undefined&&!values[name].trim())throw new Error(`--${name} 必须指定非空路径。`);
+  for(const name of ['sop-source','seed-from','data-root','vehicle-rules-db'])if(values[name]!==undefined&&!values[name].trim())throw new Error(`--${name} 必须指定非空路径。`);
   if(values['seed-from']&&!values.snapshot)throw new Error('--seed-from 仅用于 --snapshot 测试；日常持久数据目录请用 --data-root。');
   if(values['seed-from']&&values['data-root'])throw new Error('--seed-from 与 --data-root 不能同时使用。');
   if(values.demo&&(!values.snapshot||values['seed-from']||values['data-root']))throw new Error('--demo 只允许与 --snapshot 一起使用，不能指定真实数据来源。');
@@ -75,7 +75,7 @@ async function integrationConfig(root) {
   }
   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('config.local/sop.json 必须为对象。');
   for(const key of Object.keys(raw)) {
-    if(!['sourceRoot','dataRoot','sharedConfig'].includes(key)||typeof raw[key]!=='string'||!raw[key].trim())throw new Error(`SOP 本地接入配置字段无效：${key}`);
+    if(!['sourceRoot','dataRoot','sharedConfig','vehicleRulesDb'].includes(key)||typeof raw[key]!=='string'||!raw[key].trim())throw new Error(`SOP 本地接入配置字段无效：${key}`);
   }
   return raw;
 }
@@ -109,7 +109,7 @@ export async function resolvePreviewSettings(args=process.argv.slice(2),{root=RO
       if(rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep)))throw new Error('日常持久数据不能指向门户临时快照；请配置原 SOP 数据目录。');
     }
   }
-  const sharedConfig=configured(values['shared-config']||env.SOP_SHARED_CONFIG||local.sharedConfig)||path.resolve(sourceRoot,'..','订单分析','scripts','config','shared_config.py');
+  const vehicleRulesDb=configured(values['vehicle-rules-db']||env.SOP_VEHICLE_RULES_DB||local.vehicleRulesDb)||path.join(persistentRoot||path.resolve(root,'..','工作台数据'),'database','vehicle-config','rules','rules.sqlite3');
   let salesSourceDir=dataRoot?path.join(dataRoot,'input_file'):null;
   let planSourceFile=dataRoot?path.join(dataRoot,'input_file','SOP计划维护.xlsx'):null;
   if(dataRoot) {
@@ -129,12 +129,9 @@ export async function resolvePreviewSettings(args=process.argv.slice(2),{root=RO
       await requirePath(path.join(dataDirectory,'sales.json'),'SOP 销售数据');
       await requirePath(salesSourceDir,'SOP 销售来源目录',true);
     } catch(error) {throw new Error(`${error.message}\n--sop-source 选择运行代码，--data-root 选择持久数据项目，--snapshot --seed-from 仅用于测试；请核对实际路径。不会自动改用演示数据。`);}
-    try { await requirePath(sharedConfig, '共享业务规则'); }
-    catch (error) {
-      throw new Error(error.message + '\nSOP 需要原项目的真实规则文件。订单仓库的本机 config 目录不随 Git 下载，请核对原规则文件是否存在。\n也可用 --shared-config 或 SOP_SHARED_CONFIG 指定现有文件，相对路径以门户根目录为准。');
-    }
+    await requirePath(vehicleRulesDb,'车型配置已发布规则数据库（可用 --vehicle-rules-db 指定）');
   }
-  return {root,logRoot:developmentLogRoot(root,persistentRoot),sharedDataRoot,sourceRoot:resolvedSource,dataRoot,dataDirectory,dataRootExplicit,snapshot:Boolean(values.snapshot),demo:Boolean(values.demo),salesSourceDir,planSourceFile,sharedConfig,port:values.port,backendPort:values.backendPort};
+  return {root,logRoot:developmentLogRoot(root,persistentRoot),sharedDataRoot,sourceRoot:resolvedSource,dataRoot,dataDirectory,dataRootExplicit,snapshot:Boolean(values.snapshot),demo:Boolean(values.demo),salesSourceDir,planSourceFile,vehicleRulesDb,port:values.port,backendPort:values.backendPort};
 }
 
 export async function assertPreviewPortsAvailable(port,backendPort) {
@@ -154,7 +151,7 @@ export async function assertPreviewPortsAvailable(port,backendPort) {
 }
 
 async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
-  const {root,sourceRoot,dataRoot,dataDirectory,snapshot,salesSourceDir,planSourceFile,sharedConfig,port,backendPort}=settings;
+  const {root,sourceRoot,dataRoot,dataDirectory,snapshot,salesSourceDir,planSourceFile,vehicleRulesDb,port,backendPort}=settings;
   const pythonEnv={...runtimeEnv,SOP_PYTHON_PATH:python,PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'};
   for(const key of Object.keys(pythonEnv))if(key.toLowerCase()==='path')delete pythonEnv[key];
   pythonEnv.PATH=path.dirname(python)+path.delimiter+(runtimeEnv.PATH??runtimeEnv.Path??'');
@@ -167,7 +164,7 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
   await mkdir(config);
   const data=snapshot?path.join(preview,'data'):dataDirectory;
   const source=snapshot?path.join(preview,'input'):salesSourceDir;
-  const rules=snapshot?path.join(config,'shared_config.py'):sharedConfig;
+  const rules=snapshot?path.join(config,'rules.sqlite3'):vehicleRulesDb;
   const plan=snapshot?path.join(source,'SOP计划维护.xlsx'):planSourceFile;
   if(snapshot) {
     for(const dir of [data,source])await mkdir(dir);
@@ -182,20 +179,23 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
       // The source plan may be shared; the gateway always receives the isolated copy.
       try {await copyFile(planSourceFile,path.join(source,'SOP计划维护.xlsx'));}
       catch(error) {if(error.code!=='ENOENT')throw error;}
-      await copyFile(sharedConfig,rules);
       const originalDb=path.join(dataDirectory,'sop.sqlite3');
-      try {
-        await stat(originalDb);
+      const backup=(source,target)=>{
         const script="import sqlite3,pathlib,sys; src=sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()";
-        const result=spawnSync(python,['-B','-c',script,originalDb,path.join(data,'sop.sqlite3')],{cwd:root,env:pythonEnv,stdio:'inherit',timeout:30000,windowsHide:true});
-        if(result.error||result.status!==0)throw new Error('无法建立隔离的 SQLite 在线备份，原数据库未被写入。');
-      } catch(error) {if(error.code!=='ENOENT')throw error;}
+        const result=spawnSync(python,['-B','-c',script,source,target],{cwd:root,env:pythonEnv,stdio:'inherit',timeout:30000,windowsHide:true});
+        if(result.error||result.status!==0)throw new Error('无法建立 SQLite 在线备份：'+source);
+      };
+      backup(vehicleRulesDb,rules);
+      try { await stat(originalDb); backup(originalDb,path.join(data,'sop.sqlite3')); }
+      catch(error) {if(error.code!=='ENOENT')throw error;}
     } else {
-      await writeFile(rules,'MERGE_GROUPS = {}\n');
+      const init="import json,sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE state(id INTEGER PRIMARY KEY,data TEXT)'); db.execute('INSERT INTO state VALUES (2,?)',(json.dumps(dict(merge_groups=[])),)); db.commit(); db.close()";
+      const result=spawnSync(python,['-B','-c',init,rules],{env:pythonEnv,windowsHide:true});
+      if(result.error||result.status!==0)throw new Error('无法建立演示规则数据库');
       await writeFile(path.join(data,'sales.json'),JSON.stringify({meta:{notes:['仅供本地界面验收的演示数据，不代表业务数据。']},products:[{id:'preview',brand:'演示',model:'本地验收 2026款',version:'示例版本'}],sales:[]}));
     }
   }
-  const gateway={base_path:'/sop',public_origin:`http://127.0.0.1:${port}`,proxy_secret_env:'SOP_DEV_PROXY_SECRET',allow_writes:true,data_dir:data,source_dir:source,shared_config:rules,plan_file:plan};
+  const gateway={base_path:'/sop',public_origin:`http://127.0.0.1:${port}`,proxy_secret_env:'SOP_DEV_PROXY_SECRET',allow_writes:true,data_dir:data,source_dir:source,vehicle_rules_db:rules,plan_file:plan};
   const gatewayFile=path.join(config,'gateway.json');
   await writeFile(gatewayFile,JSON.stringify(gateway,null,2));
   const logDirectory=path.join(settings.logRoot,'sop');
@@ -228,7 +228,7 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
   } else {
     console.log(`持久数据：${data}；维护结果直接保存，重启继续使用。`);
     console.log(`销售来源：${source}；计划保存于上述持久数据库，Excel 通过业务页面导入导出。`);
-    console.log('共享规则：'+rules);
+    console.log('车型配置发布库：'+rules);
   }
 }
 
@@ -363,7 +363,7 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const options=previewOptions();
-    if(options.help)console.log(`npm run dev:sop -- [--sop-source <独立SOP项目>] [--data-root <持久数据项目>] [--shared-config <规则文件>] [--port ${options.port} --backend-port ${options.backendPort}]\n默认直接使用原项目持久数据。只有显式 --snapshot 才使用测试副本；--snapshot --demo 使用演示数据。`);
+    if(options.help)console.log(`npm run dev:sop -- [--sop-source <独立SOP项目>] [--data-root <持久数据项目>] [--vehicle-rules-db <车型规则数据库>] [--port ${options.port} --backend-port ${options.backendPort}]\n默认直接使用原项目持久数据。只有显式 --snapshot 才使用测试副本；--snapshot --demo 使用演示数据。`);
     else await runPreview();
   } catch(error) {console.error(`本地门户未启动：${error.message}`);process.exitCode=1;}
 }

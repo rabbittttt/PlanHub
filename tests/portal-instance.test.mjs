@@ -47,7 +47,7 @@ test('configuration identity changes with the backend, source paths, data modes 
   await writeFile(path.join(source,'server.py'),'# server entry\n');
   await writeFile(path.join(source,'sop','gateway.py'),'# backend module\n');
  }
- const settings={root:'workspace',sourceRoot,dataDirectory:'data',salesSourceDir:'sales',planSourceFile:'plan.xlsx',sharedConfig:'rules.py',port:4173,backendPort:8877,snapshot:false,demo:false};
+ const settings={root:'workspace',sourceRoot,dataDirectory:'data',salesSourceDir:'sales',planSourceFile:'plan.xlsx',vehicleRulesDb:'rules.sqlite3',port:4173,backendPort:8877,snapshot:false,demo:false};
  const applications={forecast:{type:'static',root:'output'}};
  const baseline=await configurationId(settings,applications,'python');
  for(const change of [{backendPort:8878},{dataDirectory:'other'},{planSourceFile:'other.xlsx'},{sourceRoot:otherSourceRoot},{snapshot:true},{demo:true}])assert.notEqual(await configurationId({...settings,...change},applications,'python'),baseline);

@@ -19,7 +19,8 @@ export function validateRuntime(config,{allowLegacyPreview=false}={}){
     if(!['https:','http:'].includes(parent.protocol)||parent.origin!==config.accountParentOrigin)throw new Error('accountParentOrigin must be an exact HTTP(S) origin.');
   }
   for(const key of ['proxySecret','sopSecret','vehicleSecret'])if(!/^[a-zA-Z0-9_-]{32,}$/.test(config[key]??''))throw new Error('Missing external secret: '+key);
-  for(const key of ['sharedDirectory','sopSharedConfig','quicklookSourceBase'])privatePath('/runtime',config[key]);
+  for(const key of ['sharedDirectory','quicklookSourceBase'])privatePath('/runtime',config[key]);
+  if(config.sopSharedConfig!==undefined)privatePath('/runtime',config.sopSharedConfig);
   if(config.databaseDirectory!==undefined)privatePath('/runtime',config.databaseDirectory);
   if(Object.hasOwn(config,'preview'))validatePreviewConfig(config,{allowLegacy:allowLegacyPreview});
   return config;
@@ -66,7 +67,7 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   if(id==='sop'){env.SOP_LOCAL_RELEASE_SECRET=config.sopSecret;env.SOP_PYTHON_PATH=python;env.SOP_LOG_DIR=pathApi.join(runtime,'logs','sop');}
   if(id==='vehicle-config'){env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;if(config.sopSharedConfig)env.VEHICLE_CONFIG_SHARED_CONFIG=localPath(config.sopSharedConfig);}
   if(id==='quicklook')env.DATA_QUICKLOOK_SOURCE_BASE=localPath(config.quicklookSourceBase);
-  return {args,env,data,shared,healthExpected:Object.fromEntries(Object.entries(binding.healthExpected??{}).map(([k,v])=>[k,typeof v==='string'?expand(v,tokens):v]))};
+  return {args,env,data,shared,vehicleRulesDb:pathApi.join(vehicleData,'rules','rules.sqlite3'),healthExpected:Object.fromEntries(Object.entries(binding.healthExpected??{}).map(([k,v])=>[k,typeof v==='string'?expand(v,tokens):v]))};
 }
 export async function checkService(id,binding,config){
   const headers={Host:new URL(config.publicOrigin).host};
@@ -110,8 +111,8 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   });
   return server;
 }
-export function releaseSopGateway(spec,publicOrigin,rules){
-  return {base_path:'/sop',public_origin:publicOrigin,proxy_secret_env:'SOP_LOCAL_RELEASE_SECRET',allow_writes:true,data_dir:spec.data,source_dir:path.join(spec.shared,'订单汇总'),shared_config:rules,plan_file:path.join(spec.shared,'SOP计划/SOP计划维护.xlsx')};
+export function releaseSopGateway(spec,publicOrigin){
+  return {base_path:'/sop',public_origin:publicOrigin,proxy_secret_env:'SOP_LOCAL_RELEASE_SECRET',allow_writes:true,data_dir:spec.data,source_dir:path.join(spec.shared,'订单汇总'),vehicle_rules_db:spec.vehicleRulesDb,plan_file:path.join(spec.shared,'SOP计划/SOP计划维护.xlsx')};
 }
 
 export async function runContainer(id,{appRoot='/app',runtime='/runtime'}={}){
@@ -129,9 +130,9 @@ export async function runContainer(id,{appRoot='/app',runtime='/runtime'}={}){
   const spec=containerSpec(id,binding,config,{runtime,payload:release.payload,vehicleBinding:bindings['vehicle-config']});
   await mkdir(spec.data,{recursive:true});
   if(id==='sop'){
-    const rules=privatePath(runtime,config.sopSharedConfig);await access(rules);
+    await access(spec.vehicleRulesDb);
     await mkdir(path.join(runtime,'config'),{recursive:true});
-    await writeFile(path.join(runtime,'config/sop-local.json'),JSON.stringify(releaseSopGateway(spec,config.publicOrigin,rules)));
+    await writeFile(path.join(runtime,'config/sop-local.json'),JSON.stringify(releaseSopGateway(spec,config.publicOrigin)));
   }
   const directory=spec.env.PLANHUB_APP_LOG_DIR;
   const child=spawn('/usr/local/bin/python',spec.args,{cwd:release.payload,env:spec.env,stdio:['ignore','pipe','pipe']});

@@ -211,9 +211,9 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
       if(id==='sop')spec.env.SOP_NODE_PATH=path.join(nodeDirectory,'node.exe');
       await mkdir(spec.data,{recursive:true});await noPreviewLinks(spec.data);
       if(id==='sop'){
-        const rules=path.join(plan.runtimeRoot,...plan.config.sopSharedConfig.split('/'));await noPreviewLinks(rules);await access(rules);
+        await noPreviewLinks(spec.vehicleRulesDb);await access(spec.vehicleRulesDb);
         const gatewayFile=path.join(plan.runtimeRoot,'config/sop-local.json');await noPreviewLinks(gatewayFile);await mkdir(path.dirname(gatewayFile),{recursive:true});
-        await writeFile(gatewayFile,JSON.stringify(releaseSopGateway(spec,plan.config.publicOrigin,rules)));
+        await writeFile(gatewayFile,JSON.stringify(releaseSopGateway(spec,plan.config.publicOrigin)));
       }
       const logDirectory=path.join(plan.runtimeRoot,'logs',id);
       await allocation.reservations.get(id).release();
@@ -321,7 +321,6 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   console.log('切换前正在校验发布包、Windows 运行环境和数据路径，当前服务可继续使用。');
   const plan=await loadNativePlan(packageRoot,runtimeRoot,{directConfig:config});
   if(!(await lstat(path.join(runtimeRoot,config.sharedDirectory))).isDirectory())throw new Error('Prepare the shared data directory first.');
-  if(plan.bindings.sop&&!(await lstat(path.join(runtimeRoot,config.sopSharedConfig))).isFile())throw new Error('Provide shared_config.py before starting SOP.');
   const requirements=[];
   for(const [id,binding] of Object.entries(plan.bindings)){
     if(binding.type!=='service')continue;

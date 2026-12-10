@@ -1,3 +1,4 @@
+import {writeVehicleRules} from './vehicle-rule-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm,realpath} from 'node:fs/promises';
@@ -48,13 +49,13 @@ test('the original sibling project is the default source and seed-from changes o
   const {base,root}=await fixture(t);
   const original=await source(path.join(base,'SOP维护'));
   await data(original,'original');
-  const rules=path.join(base,'订单分析','scripts','config','shared_config.py');
-  await mkdir(path.dirname(rules),{recursive:true});await writeFile(rules,'MERGE_GROUPS = {}\n');
+  const rules=path.join(base,'工作台数据','database','vehicle-config','rules','rules.sqlite3');
+  await mkdir(path.dirname(rules),{recursive:true});writeVehicleRules(rules);
   const seed=await data(path.join(base,'separate-data'),'seed');
   const settings=await resolvePreviewSettings(['--snapshot','--seed-from',seed],{root,env:{},requireData:true});
   assert.equal(settings.sourceRoot,original);
   assert.equal(settings.dataRoot,seed);
-  assert.equal(settings.sharedConfig,rules);
+  assert.equal(settings.vehicleRulesDb,rules);
   const forwarded=await localPreviewArgs(['--snapshot','--seed-from',seed],root,{});
   assert.equal(forwarded[forwarded.indexOf('--sop-source')+1],original);
   assert.equal(forwarded[forwarded.indexOf('--seed-from')+1],seed);
@@ -66,17 +67,17 @@ test('source configuration precedence is explicit CLI, environment, local config
   const environment=await source(path.join(base,'environment-source'));
   const explicit=await source(path.join(base,'explicit-source'));
   const seed=await data(path.join(base,'independent-data'));
-  const rules=path.join(base,'configured-rules.py');await writeFile(rules,'MERGE_GROUPS = {}\n');
-  const envRules=path.join(base,'environment-rules.py');await writeFile(envRules,'MERGE_GROUPS = {}\n');
-  const explicitRules=path.join(base,'explicit-rules.py');await writeFile(explicitRules,'MERGE_GROUPS = {}\n');
+  const rules=path.join(base,'configured-rules.sqlite3');writeVehicleRules(rules);
+  const envRules=path.join(base,'environment-rules.sqlite3');writeVehicleRules(envRules);
+  const explicitRules=path.join(base,'explicit-rules.sqlite3');writeVehicleRules(explicitRules);
   await mkdir(path.join(root,'config.local'));
-  await writeFile(path.join(root,'config.local','sop.json'),JSON.stringify({sourceRoot:configured,dataRoot:seed,sharedConfig:rules}));
+  await writeFile(path.join(root,'config.local','sop.json'),JSON.stringify({sourceRoot:configured,dataRoot:seed,vehicleRulesDb:rules}));
   assert.equal((await resolvePreviewSettings([],{root,env:{}})).sourceRoot,configured);
-  const env={SOP_SOURCE_ROOT:environment,SOP_SHARED_CONFIG:envRules};
+  const env={SOP_SOURCE_ROOT:environment,SOP_VEHICLE_RULES_DB:envRules};
   const envConfig=await resolvePreviewSettings([],{root,env});
-  assert.equal(envConfig.sourceRoot,environment);assert.equal(envConfig.sharedConfig,envRules);
-  const explicitConfig=await resolvePreviewSettings(['--sop-source',explicit,'--shared-config',explicitRules],{root,env});
-  assert.equal(explicitConfig.sourceRoot,explicit);assert.equal(explicitConfig.sharedConfig,explicitRules);
+  assert.equal(envConfig.sourceRoot,environment);assert.equal(envConfig.vehicleRulesDb,envRules);
+  const explicitConfig=await resolvePreviewSettings(['--sop-source',explicit,'--vehicle-rules-db',explicitRules],{root,env});
+  assert.equal(explicitConfig.sourceRoot,explicit);assert.equal(explicitConfig.vehicleRulesDb,explicitRules);
   assert.equal(explicitConfig.dataRoot,seed);
 });
 
@@ -84,14 +85,14 @@ test('relative CLI paths and the default template resolve against the portal roo
   const {base,root}=await fixture(t);
   const original=await source(path.join(base,'SOP维护'));await data(original);
   const seed=await data(path.join(base,'historical-data'));
-  const rules=path.join(base,'订单分析','scripts','config','shared_config.py');
-  await mkdir(path.dirname(rules),{recursive:true});await writeFile(rules,'MERGE_GROUPS = {}\n');
+  const rules=path.join(base,'工作台数据','database','vehicle-config','rules','rules.sqlite3');
+  await mkdir(path.dirname(rules),{recursive:true});writeVehicleRules(rules);
   const shared=path.join(base,'工作台数据','shared','订单汇总');await mkdir(shared,{recursive:true});
   // The test process cwd is outside this disposable portal tree.
   assert.notEqual(path.resolve(process.cwd()),root);
   const settings=await resolvePreviewSettings(['--sop-source','../SOP维护','--snapshot','--seed-from','../historical-data',
-    '--shared-config','../订单分析/scripts/config/shared_config.py'],{root,env:{},requireData:true});
-  assert.equal(settings.sourceRoot,original);assert.equal(settings.dataRoot,seed);assert.equal(settings.sharedConfig,rules);
+    '--vehicle-rules-db','../工作台数据/database/vehicle-config/rules/rules.sqlite3'],{root,env:{},requireData:true});
+  assert.equal(settings.sourceRoot,original);assert.equal(settings.dataRoot,seed);assert.equal(settings.vehicleRulesDb,rules);
   await mkdir(path.join(root,'config.local'));
   await writeFile(path.join(root,'config.local','sop.json'),await readFile(new URL('../integration/sop.example.json',import.meta.url)));
   const defaults=await resolvePreviewSettings([],{root,env:{},requireData:true});
@@ -111,8 +112,8 @@ test('shared sales inputs are selected independently from project state without 
   const {base,root}=await fixture(t);
   const original=await source(path.join(base,'SOP维护'));
   await data(original);
-  const rules=path.join(base,'rules.py');await writeFile(rules,'MERGE_GROUPS = {}\n');
-  const args=['--shared-config',rules];
+  const rules=path.join(base,'rules.sqlite3');writeVehicleRules(rules);
+  const args=['--vehicle-rules-db',rules];
   const resolve=env=>resolvePreviewSettings(args,{root,env,requireData:true});
   assert.equal((await resolve({})).salesSourceDir,path.join(original,'input_file'));
   const shared=path.join(base,'工作台数据','shared');await mkdir(shared,{recursive:true});
@@ -133,8 +134,8 @@ test('explicit seed and local dataRoot keep their sales inputs when default shar
   const seed=await data(path.join(base,'historical-data'));
   const shared=path.join(base,'工作台数据','shared');const orders=path.join(shared,'订单汇总');
   await mkdir(orders,{recursive:true});
-  const rules=path.join(base,'rules.py');await writeFile(rules,'MERGE_GROUPS = {}\n');
-  const args=['--shared-config',rules];
+  const rules=path.join(base,'rules.sqlite3');writeVehicleRules(rules);
+  const args=['--vehicle-rules-db',rules];
   const resolve=(values,env={})=>resolvePreviewSettings(values,{root,env,requireData:true});
   const defaultArgs=await localPreviewArgs(args,root,{});
   assert.equal(defaultArgs.includes('--seed-from'),false);
@@ -186,7 +187,7 @@ test('preview executes independent source with a separate writable snapshot with
   await writeFile(path.join(shared,'SOP计划维护.xlsx'),'shared plan must not be used');
   await writeFile(path.join(seed,'input_file','old-sales.xlsx'),'stale local sales');
   await writeFile(path.join(seed,'input_file','SOP计划维护.xlsx'),'selected project plan');
-  const rules=path.join(base,'business-rules.py');await writeFile(rules,'MERGE_GROUPS = {}\n');
+  const rules=path.join(base,'business-rules.sqlite3');writeVehicleRules(rules);
   const serverFile=path.join(original,'server.py');
   await writeFile(serverFile,`import argparse,base64,json,os,sys
 from pathlib import Path
@@ -217,7 +218,7 @@ HTTPServer(('127.0.0.1',a.port),Handler).serve_forever()
   const sourceBefore=await readFile(serverFile);
   const seedBefore=await readFile(path.join(seed,'data','sales.json'));
   const port=await freePort();let backendPort=await freePort();while(backendPort===port)backendPort=await freePort();
-  const server=await runPreview(['--sop-source',original,'--snapshot','--seed-from',seed,'--shared-config',rules,'--port',String(port),'--backend-port',String(backendPort)],{root,env:{SOP_PYTHON_PATH:python,SOP_PYTHON:'obsolete-python-command',SHARED_DATA_ROOT:path.dirname(shared)}});
+  const server=await runPreview(['--sop-source',original,'--snapshot','--seed-from',seed,'--vehicle-rules-db',rules,'--port',String(port),'--backend-port',String(backendPort)],{root,env:{SOP_PYTHON_PATH:python,SOP_PYTHON:'obsolete-python-command',SHARED_DATA_ROOT:path.dirname(shared)}});
   try {
     const sessionResponse=await fetch(`http://127.0.0.1:${port}/sop/api/session`,{headers:{'X-SOP-User':'FORGED\\browser'}});
     assert.equal(sessionResponse.status,200);
@@ -248,7 +249,7 @@ HTTPServer(('127.0.0.1',a.port),Handler).serve_forever()
     assert.equal(JSON.parse(await readFile(path.join(result.dataPath,'sales.json'),'utf8')).marker,'preview-edit');
   } finally {await new Promise(resolve=>server.close(resolve));}
   const defaultPort=await freePort();let defaultBackend=await freePort();while(defaultBackend===defaultPort)defaultBackend=await freePort();
-  const defaultServer=await runPreview(['--snapshot','--sop-source',original,'--shared-config',rules,'--port',String(defaultPort),'--backend-port',String(defaultBackend)],{root,env:{SOP_PYTHON_PATH:python},requireData:true});
+  const defaultServer=await runPreview(['--snapshot','--sop-source',original,'--vehicle-rules-db',rules,'--port',String(defaultPort),'--backend-port',String(defaultBackend)],{root,env:{SOP_PYTHON_PATH:python},requireData:true});
   try {
     const result=await fetch(`http://127.0.0.1:${defaultPort}/sop/api/provenance`).then(r=>r.json());
     assert.ok(result.planPath.startsWith(path.join(root,'runtime')));
@@ -265,15 +266,13 @@ HTTPServer(('127.0.0.1',a.port),Handler).serve_forever()
 });
 
 
-test('missing private shared rules explain the Git omission and explicit path options', async t => {
+test('missing vehicle rule database identifies the required data source', async t => {
   const {base, root} = await fixture(t);
   const original = await source(path.join(base, 'SOP维护'));
   await data(original);
   await assert.rejects(resolvePreviewSettings([], {root, env: {}}), error => {
-    assert.match(error.message, /共享业务规则不存在/);
-    assert.match(error.message, /\nSOP 需要/);
-    assert.match(error.message, /不随 Git 下载/);
-    assert.match(error.message, /--shared-config/);
+    assert.match(error.message, /车型配置已发布规则数据库/);
+    assert.match(error.message, /--vehicle-rules-db/);
     return true;
   });
 });
@@ -282,10 +281,10 @@ test('missing private shared rules explain the Git omission and explicit path op
 test('SOP uses the same portal shared root and never silently falls back when it is missing',async t=>{
   const {base,root}=await fixture(t);
   const original=await source(path.join(base,'source'));await data(original);
-  const rules=path.join(base,'shared_config.py');await writeFile(rules,'MERGE_GROUPS = {}');
+  const rules=path.join(base,'rules.sqlite3');writeVehicleRules(rules);
   await mkdir(path.join(root,'integration'));
   await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({sharedDataRoot:'../shared inputs',applications:{}}));
-  const args=['--sop-source',original,'--shared-config',rules];
+  const args=['--sop-source',original,'--vehicle-rules-db',rules];
   await assert.rejects(resolvePreviewSettings(args,{root,env:{}}),/销售来源目录不存在/);
   const orders=path.join(base,'shared inputs','订单汇总');await mkdir(orders,{recursive:true});
   const settings=await resolvePreviewSettings(args,{root,env:{}});
@@ -319,8 +318,8 @@ server.server_close()
 `);
   const port=await freePort();
   let backend=await freePort();while(backend===port)backend=await freePort();
-  const rules=path.join(base,'rules.py');
-  const server=await runPreview(['--sop-source',original,'--data-root',original,'--shared-config',rules,
+  const rules=path.join(base,'rules.sqlite3');
+  const server=await runPreview(['--sop-source',original,'--data-root',original,'--vehicle-rules-db',rules,
     '--port',String(port),'--backend-port',String(backend)],{root,env:{SOP_PYTHON_PATH:python,PLANHUB_DATA_ROOT:base},sopRetryMs:1000});
   const origin='http://127.0.0.1:'+port;
   async function waitForSop(wanted){
@@ -334,7 +333,7 @@ server.server_close()
   }
   try{
     const instance=await waitForSop(false);
-    await writeFile(rules,'MERGE_GROUPS = {}');
+    writeVehicleRules(rules);
     assert.equal(await waitForSop(true),instance);
     await writeFile(path.join(original,'exit-once'),'');
     assert.equal(await fetch(origin+'/sop/').then(response=>response.text()),'fixture');

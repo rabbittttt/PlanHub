@@ -1,3 +1,4 @@
+import {writeVehicleRules} from './vehicle-rule-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,writeFile,readFile,realpath,rm,readdir,stat} from 'node:fs/promises';
@@ -17,7 +18,7 @@ async function fixture(t){
  const root=path.join(base,'portal'),dataRoot=path.join(base,'persistent-business');
  for(const folder of [root,path.join(dataRoot,'data'),path.join(dataRoot,'input_file')])await mkdir(folder,{recursive:true});
  await writeFile(path.join(dataRoot,'data/sales.json'),JSON.stringify({meta:{notes:['portal persistence test']},products:[{id:'persistent-fixture',brand:'Test',model:'Fixture 2026',version:'A'}],sales:[]}));
- const rules=path.join(base,'rules.py');await writeFile(rules,'MERGE_GROUPS = {}\n');
+ const rules=path.join(base,'rules.sqlite3');writeVehicleRules(rules);
  t.after(async()=>{assert.equal(path.dirname(await realpath(base)),await realpath(os.tmpdir()));assert.ok(path.basename(base).startsWith('sop-persistent-'));await rm(base,{recursive:true,force:true});});
  return {base,root,dataRoot,rules};
 }
@@ -50,7 +51,7 @@ test('default portal saves through the original SOP service and survives a full 
  assert.equal(archived.status,0,archived.stderr);
  // Current SOP keeps server-side maintenance workbooks as archives; plans persist in SQLite.
  const archivedWorkbook=await readFile(workbook);
- const configured=['--sop-source',sourceRoot,'--data-root',dataRoot,'--shared-config',rules];
+ const configured=['--sop-source',sourceRoot,'--data-root',dataRoot,'--vehicle-rules-db',rules];
  const settings=await resolvePreviewSettings(configured,{root,env});
  assert.equal(settings.snapshot,false);assert.equal(settings.dataDirectory,path.join(dataRoot,'data'));
  assert.equal(settings.planSourceFile,path.join(dataRoot,'input_file','SOP计划维护.xlsx'));

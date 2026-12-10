@@ -40,15 +40,15 @@ try {
     }
     $config=Get-Content -LiteralPath $configFile -Raw -Encoding UTF8|ConvertFrom-Json
     if($null -ne $config.PSObject.Properties['preview']){throw 'Preview snapshots cannot be used for formal deployment.'}
-    foreach($name in @('sharedDirectory','sopSharedConfig','quicklookSourceBase')){$null=Private-Path $config.$name}
+    foreach($name in @('sharedDirectory','quicklookSourceBase')){$null=Private-Path $config.$name}
     $databaseDirectory=if($null -ne $config.PSObject.Properties['databaseDirectory']){[string]$config.databaseDirectory}else{'data'}
     $null=Private-Path $databaseDirectory
     if($Action -eq 'Prepare'){
-        $rulesPath=Private-Path $config.sopSharedConfig
+        $rulesPath=if($config.PSObject.Properties['sopSharedConfig']){Private-Path $config.sopSharedConfig}
         foreach($dir in @('config','logs',$databaseDirectory,($config.sharedDirectory+'/原始销量'))){
             [void][IO.Directory]::CreateDirectory((Private-Path $dir))
         }
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $rulesPath))
+        if($rulesPath){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $rulesPath))}
         $bindings=Get-Content -LiteralPath (Join-Path $package 'bindings.json') -Raw -Encoding UTF8|ConvertFrom-Json
         foreach($id in $manifest.applications){
             $binding=$bindings.PSObject.Properties[$id].Value
@@ -61,7 +61,7 @@ try {
             [void][IO.Directory]::CreateDirectory((Private-Path $relative))
         }
         Write-Host ('数据目录已准备好：'+$runtime)
-        Write-Host ('业务规则文件：'+$rulesPath)
+        if($rulesPath){Write-Host ('车型配置的订单脚本发布目标：'+$rulesPath)}
         Write-Host ('共享文件目录：'+(Join-Path $runtime $config.sharedDirectory))
         Write-Host ('应用数据根目录：'+(Join-Path $runtime $databaseDirectory))
         if($manifest.complete){Write-Host '放好规则和业务数据后，双击 preview.cmd 在本机试运行。'}
@@ -74,7 +74,6 @@ try {
         $origin=[Uri]$config.publicOrigin
         if($config.schemaVersion -ne 1 -or $origin.Scheme -notin @('http','https') -or -not $origin.Authority -or $origin.UserInfo -or $origin.Query -or $origin.Fragment -or $origin.AbsolutePath -ne '/' -or $config.publicOrigin.EndsWith('/') -or $origin.Host.EndsWith('.invalid')){throw ('Set the real company publicOrigin in '+$configFile+' without a path or trailing slash.')}
         foreach($name in @('proxySecret','sopSecret','vehicleSecret')){if($config.$name -cnotmatch '^[A-Za-z0-9_-]{32,}$'){throw ('Invalid external secret: '+$name)}}
-        if('sop' -in $selected -and -not(Test-Path -LiteralPath (Private-Path $config.sopSharedConfig) -PathType Leaf)){throw 'Provide the real shared_config.py at the configured external path before starting SOP.'}
     }
     if($config.port -isnot [int] -or $config.port -lt 1 -or $config.port -gt 65535){throw 'Invalid public port.'}
     $listen=$null;if(-not [Net.IPAddress]::TryParse($config.listenAddress,[ref]$listen)){throw 'listenAddress must be an IP address.'}
