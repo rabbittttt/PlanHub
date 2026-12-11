@@ -1,21 +1,40 @@
 const previewCount = 3;
+const severityLabels = { error: '异常', warning: '警告' };
 
 export function createReconciliationPanel(panel, sop) {
   const find = selector => panel.querySelector(selector);
   const status = find('[role="status"]');
   const batch = find('.reconciliation-batch');
+  const link = find('.reconciliation-link');
   const list = find('ul');
   const toggle = find('[aria-expanded]');
   const retry = find('.reconciliation-retry');
-  let request, rows = [], expanded = false;
+  let request, rows = [], expanded = false, loadedAccount = null;
+
+  function setStatus(text, tone = 'neutral') {
+    status.textContent = text;
+    if (text) status.dataset.tone = tone;
+    else delete status.dataset.tone;
+    status.classList.toggle('has-issues', tone === 'warn');
+  }
 
   function renderRows() {
     const items = document.createDocumentFragment();
     for (const row of expanded ? rows : rows.slice(0, previewCount)) {
       const item = document.createElement('li');
+      if (row.severity) item.dataset.severity = row.severity;
+      const titleRow = document.createElement('div');
+      titleRow.className = 'issue-title-row';
       const title = document.createElement('strong');
       title.textContent = row.title;
-      item.append(title);
+      titleRow.append(title);
+      if (severityLabels[row.severity]) {
+        const badge = document.createElement('span');
+        badge.className = `issue-badge issue-badge--${row.severity}`;
+        badge.textContent = severityLabels[row.severity];
+        titleRow.append(badge);
+      }
+      item.append(titleRow);
       if (row.context) {
         const context = document.createElement('span');
         context.className = 'issue-context';
@@ -34,32 +53,47 @@ export function createReconciliationPanel(panel, sop) {
     toggle.textContent = expanded ? '收起' : `展开其余 ${Math.max(0, rows.length - previewCount)} 项`;
   }
 
-  function hide() {
-    request?.abort();
-    request = null;
+  function clearDisplay() {
     rows = [];
     expanded = false;
+    loadedAccount = null;
     renderRows();
-    status.textContent = '';
+    setStatus('');
     batch.textContent = '';
-    status.classList.remove('has-issues');
+    if (link) link.hidden = true;
     retry.hidden = true;
   }
 
+  function hide() {
+    request?.abort();
+    request = null;
+    clearDisplay();
+  }
+
   async function refresh() {
-    hide();
+    request?.abort();
+    request = null;
     if (sop?.status !== 'ready') {
-      status.textContent = 'SOP管理暂不可用';
+      clearDisplay();
+      setStatus('SOP管理暂不可用', 'neutral');
       return;
     }
     const identity = window.planHubFrameAccount.current;
+    const accountKey = identity ? JSON.stringify(identity) : null;
     if (!identity) {
-      status.textContent = '等待门户账号';
+      clearDisplay();
+      setStatus('等待门户账号', 'neutral');
       return;
+    }
+    const accountChanged = accountKey !== loadedAccount;
+    if (accountChanged) {
+      clearDisplay();
+      setStatus('正在读取核对结果…', 'neutral');
+    } else {
+      retry.hidden = true;
     }
     const controller = new AbortController();
     request = controller;
-    status.textContent = '正在读取核对结果…';
     try {
       const options = {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
@@ -71,10 +105,12 @@ export function createReconciliationPanel(panel, sop) {
       const report = await response.json();
       if (request !== controller) return;
       if (report === null) {
-        status.textContent = '暂无对账周报';
+        clearDisplay();
+        loadedAccount = accountKey;
+        setStatus('暂无对账周报', 'neutral');
         return;
       }
-      const {week_of: week, months, result} = report;
+      const { week_of: week, months, result } = report;
       if (typeof week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(week) ||
           !Array.isArray(months) || !months.every(month => typeof month === 'string' && /^\d{4}-\d{2}$/.test(month)) ||
           !Array.isArray(result?.issues) || !Array.isArray(result.groups)) throw new Error('Invalid weekly reconciliation');
@@ -84,20 +120,36 @@ export function createReconciliationPanel(panel, sop) {
           throw new Error('Invalid reconciliation issue');
         }
         const group = groups.get(issue.group_key);
-        return {title: issue.title, detail: issue.detail, context: group ? [group.model, group.period].filter(Boolean).join(' · ') : ''};
+        const severity = issue.severity === 'error' || issue.severity === 'warning' ? issue.severity : '';
+        return {
+          title: issue.title,
+          detail: issue.detail,
+          severity,
+          context: group ? [group.model, group.period].filter(Boolean).join(' · ') : ''
+        };
       });
+      if (accountChanged) expanded = false;
+      loadedAccount = accountKey;
       batch.textContent = week + ' 周报' + (months.length ? ' · 对账月份 ' + months.join('、') : '');
       renderRows();
-      status.classList.toggle('has-issues', rows.length > 0);
-      status.textContent = rows.length ? `${rows.length} 项异常` : (months.length ? '本期暂无异常' : '本期暂无对账月份');
+      if (rows.length) setStatus(`${rows.length} 项异常`, 'warn');
+      else if (months.length) setStatus('本期暂无异常', 'ok');
+      else setStatus('本期暂无对账月份', 'neutral');
+      if (link) {
+        link.href = `#/app/${sop.id}`;
+        link.textContent = `前往 ${sop.name}`;
+        link.hidden = rows.length === 0;
+      }
+      retry.hidden = true;
     } catch {
       if (request !== controller) return;
-      status.textContent = '暂时无法读取核对结果';
+      if (accountChanged) clearDisplay();
+      setStatus('暂时无法读取核对结果', 'error');
       retry.hidden = false;
     }
   }
 
   toggle.addEventListener('click', () => { expanded = !expanded; renderRows(); });
   retry.addEventListener('click', refresh);
-  return {refresh, hide};
+  return { refresh, hide };
 }

@@ -194,6 +194,13 @@ class AppNavigationTests(unittest.TestCase):
         self.assertLess(visible.index('核对项0'), visible.index('核对项1'))
         self.assertLess(visible.index('核对项1'), visible.index('核对项2'))
         self.assertNotIn('核对项3', panel.inner_text())
+        self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'warn')
+        self.assertTrue(panel.locator('.reconciliation-link').is_visible())
+        self.assertEqual(panel.locator('.reconciliation-link').get_attribute('href'), '#/app/sop')
+        self.assertEqual(panel.locator('#reconciliation-issues li').nth(0).get_attribute('data-severity'), 'warning')
+        self.assertEqual(panel.locator('#reconciliation-issues li').nth(1).get_attribute('data-severity'), 'error')
+        self.assertEqual(panel.locator('#reconciliation-issues li').nth(0).locator('.issue-badge').inner_text(), '警告')
+        self.assertEqual(panel.locator('#reconciliation-issues li').nth(1).locator('.issue-badge').inner_text(), '异常')
         for width, height in ((1440, 960), (390, 844)):
             self.page.set_viewport_size({'width': width, 'height': height})
             bounds = panel.bounding_box()
@@ -216,12 +223,25 @@ class AppNavigationTests(unittest.TestCase):
         self.page.reload()
         panel = self.page.get_by_role('region', name='资料对账')
         panel.get_by_text('暂时无法读取核对结果', exact=False).wait_for()
+        self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'error')
         self.assertNotIn('本期暂无异常', panel.inner_text())
         self.assertTrue(self.page.locator('#workbench-calendar').is_visible())
         self.status[detail] = 200
         panel.get_by_role('button', name='重试').click()
         panel.get_by_text('本期暂无异常', exact=False).wait_for()
-        self.json_responses[detail]['months'] = []
+        self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'ok')
+        self.assertTrue(panel.locator('.reconciliation-link').is_hidden())
+        # Same-account background refresh keeps the panel stable without clearing.
+        self.json_responses[detail] = {
+            'week_of': '2026-12-07', 'months': ['2026-12'],
+            'result': {'groups': [], 'issues': [
+                {'id': 'bg-1', 'type': 'source_conflict', 'severity': 'warning', 'title': '后台核对项', 'detail': '详情'}
+            ]}
+        }
+        self.page.evaluate("() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }")
+        panel.get_by_text('后台核对项', exact=True).wait_for()
+        self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'warn')
+        self.json_responses[detail] = {'week_of': '2026-12-07', 'months': [], 'result': {'groups': [], 'issues': []}}
         self.navigate('alpha')
         self.navigate('home')
         panel.get_by_text('本期暂无对账月份').wait_for()
@@ -293,14 +313,23 @@ class AppNavigationTests(unittest.TestCase):
         jan6.get_by_text('一月锁单跟进', exact=False).first.wait_for()
         self.assertNotIn('一月锁单跟进', calendar.locator('[data-date="2027-01-07"]').inner_text())
         self.assertIn('样例车型上市', jan8.inner_text())
+        self.assertTrue(jan8.locator('.calendar-snippet--stage').is_visible())
+        self.assertTrue(calendar.get_by_role('button', name='本月').is_disabled())
         jan8.get_by_role('button').click()
         details = self.page.locator('#calendar-day-details')
         details.wait_for(state='visible')
         self.assertEqual(details.inner_text().count('样例车型上市'), 1)
+        details.get_by_role('button', name='关闭当日标注').click()
+        details.wait_for(state='hidden')
+        jan8.get_by_role('button').click()
+        details.wait_for(state='visible')
+        self.page.keyboard.press('Escape')
+        details.wait_for(state='hidden')
         for day, week in (('2027-01-01', 'W53'), ('2027-01-04', 'W01')):
             row = calendar.locator('tr').filter(has=self.page.locator(f'[data-date="{day}"]'))
             self.assertEqual(row.locator('th[scope="row"]').inner_text(), week)
         calendar.get_by_role('button', name='上个月').click()
+        self.assertFalse(calendar.get_by_role('button', name='本月').is_disabled())
         self.assertIn('十二月权益调整', calendar.locator('[data-date="2026-12-10"]').inner_text())
         calendar.get_by_role('button', name='下个月').click()
         self.assertTrue(jan6.is_visible())
@@ -397,6 +426,8 @@ class AppNavigationTests(unittest.TestCase):
         self.status['/alpha/'] = 503
         self.navigate('alpha', ready=False)
         self.page.wait_for_selector('#retry-app', state='visible')
+        self.assertTrue(self.page.locator('#back-home').is_visible())
+        self.assertEqual(self.page.locator('#frame-status-icon').get_attribute('data-tone'), 'error')
         self.assertEqual(self.page.locator('iframe').count(), 0)
         self.status['/alpha/'] = 200
         self.page.locator('#retry-app').click()
@@ -404,6 +435,8 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(self.counts['HEAD', '/alpha/'], 2)
         self.navigate('pending', ready=False)
         self.page.wait_for_function("() => document.querySelector('#frame-message').textContent==='应用尚未接入'")
+        self.assertEqual(self.page.locator('#frame-status-icon').get_attribute('data-tone'), 'pending')
+        self.assertTrue(self.page.locator('#back-home').is_visible())
         self.assertEqual(self.counts['GET', '/pending/'], 0)
         self.assertEqual(self.page.locator('iframe:visible').count(), 0)
 
@@ -431,10 +464,19 @@ class AppNavigationTests(unittest.TestCase):
                         toggle.click()
                     box = self.page.locator('#app-frame').bounding_box()
                     rail = self.page.locator('.sidebar').bounding_box()
-                    self.assertAlmostEqual(box['x'], rail['x'] + rail['width'], delta=1)
+                    expected_x = 48 if (width <= 640 and expanded) else rail['x'] + rail['width']
+                    self.assertAlmostEqual(rail['width'], 145 if expanded else (48 if width <= 640 else 56), delta=1)
+                    self.assertAlmostEqual(box['x'], expected_x, delta=1)
                     self.assertAlmostEqual(box['y'], 0, delta=1)
                     self.assertAlmostEqual(box['x'] + box['width'], width, delta=1)
                     self.assertAlmostEqual(box['y'] + box['height'], 900, delta=1)
+                    divider_bottom = self.page.evaluate('''() => {
+                        const heading = document.querySelector('.sidebar-heading').getBoundingClientRect();
+                        const appNav = document.querySelector('#app-nav').getBoundingClientRect();
+                        return [Math.round(heading.bottom), Math.round(appNav.top)];
+                    }''')
+                    self.assertEqual(divider_bottom[0], 64)
+                    self.assertEqual(divider_bottom[1], 121)
                     for selector in ('.frame-container', '#app-frame'):
                         radius = self.page.locator(selector).evaluate('(el) => getComputedStyle(el).borderTopLeftRadius')
                         self.assertEqual(radius, '0px')
@@ -481,6 +523,21 @@ class AppNavigationTests(unittest.TestCase):
                         changed = sum(diff.convert('L').histogram()[25:])
                         self.assertLessEqual(changed, actual.width * actual.height * 0.005)
 
+    def test_collapsed_sidebar_shows_instant_tooltip_on_hover_and_focus(self):
+        alpha = self.page.locator('#app-nav a[data-app="alpha"]')
+        tooltip = self.page.locator('#nav-tooltip')
+        self.assertTrue(tooltip.is_hidden())
+        alpha.hover()
+        tooltip.wait_for(state='visible')
+        self.assertEqual(tooltip.inner_text(), 'alpha')
+        self.page.mouse.move(700, 400)
+        tooltip.wait_for(state='hidden')
+        self.page.keyboard.press('Tab')
+        self.page.locator('#home-link').focus()
+        tooltip.wait_for(state='visible')
+        self.page.locator('#nav-toggle').click()
+        tooltip.wait_for(state='hidden')
+
     def test_mobile_navigation_keeps_hidden_pages_out_of_focus_order(self):
         for width, height in ((375, 812), (812, 375)):
             self.page.set_viewport_size({'width': width, 'height': height})
@@ -494,7 +551,17 @@ class AppNavigationTests(unittest.TestCase):
             self.page.keyboard.press('Enter')
             self.page.wait_for_function("() => document.querySelector('#app-frame')?.dataset.app==='alpha'")
             self.assertEqual(self.page.locator('iframe:visible').count(), 1)
-            self.page.locator('#nav-toggle').click()
+            if width <= 640:
+                self.assertEqual(self.page.locator('#nav-toggle').get_attribute('aria-expanded'), 'false')
+                self.page.locator('#nav-toggle').click()
+                self.assertTrue(self.page.locator('#nav-backdrop').is_visible())
+                self.page.locator('#nav-backdrop').click(position={'x': 300, 'y': 300})
+                self.assertEqual(self.page.locator('#nav-toggle').get_attribute('aria-expanded'), 'false')
+                self.page.locator('#nav-toggle').click()
+                self.page.keyboard.press('Escape')
+                self.assertEqual(self.page.locator('#nav-toggle').get_attribute('aria-expanded'), 'false')
+            else:
+                self.page.locator('#nav-toggle').click()
             self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
 
     def test_document_timeout_is_removed_and_retry_starts_fresh(self):

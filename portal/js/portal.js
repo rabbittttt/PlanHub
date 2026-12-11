@@ -16,7 +16,12 @@ const paths = {
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   sliders: '<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-3m0-4V3"/><path d="M1 14h6m2-6h6m2 10h6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
   refresh: '<path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 2M18 18A8 8 0 0 1 5 16"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>'
 };
 function icon(name) {
@@ -53,14 +58,46 @@ function element(tag, className, text) {
 const shell = document.querySelector('.shell');
 const sidebar = document.querySelector('.sidebar');
 const navToggle = $('nav-toggle');
+const navBackdrop = $('nav-backdrop');
+const navTooltip = $('nav-tooltip');
+const primaryNav = $('primary-navigation');
+const mobileMedia = window.matchMedia('(max-width: 640px)');
 const sidebarPreferenceKey = 'planhub:sidebar';
+let tooltipTarget = null;
+
+function hideTooltip() {
+  tooltipTarget = null;
+  if (navTooltip) navTooltip.hidden = true;
+}
+
+function showTooltip(target) {
+  if (!navTooltip || shell.classList.contains('nav-open') || !target?.dataset.tooltip) {
+    hideTooltip();
+    return;
+  }
+  tooltipTarget = target;
+  const rect = target.getBoundingClientRect();
+  navTooltip.textContent = target.dataset.tooltip;
+  navTooltip.style.left = `${Math.round(rect.right + 10)}px`;
+  navTooltip.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
+  navTooltip.hidden = false;
+}
+
+function persistSidebar(open) {
+  try {
+    localStorage.setItem(sidebarPreferenceKey, open ? 'expanded' : 'collapsed');
+  } catch {
+    // Keep the selection for the current page.
+  }
+}
 
 function setNavigationOpen(open) {
   shell.classList.toggle('nav-open', open);
   const label = open ? '收起应用导航' : '展开应用导航';
   navToggle.setAttribute('aria-expanded', String(open));
   navToggle.setAttribute('aria-label', label);
-  navToggle.title = label;
+  navToggle.dataset.tooltip = label;
+  if (open) hideTooltip();
 }
 
 try {
@@ -72,10 +109,45 @@ try {
 navToggle.addEventListener('click', () => {
   const open = !shell.classList.contains('nav-open');
   setNavigationOpen(open);
-  try {
-    localStorage.setItem(sidebarPreferenceKey, open ? 'expanded' : 'collapsed');
-  } catch {
-    // Keep the selection for the current page.
+  persistSidebar(open);
+});
+
+navBackdrop.addEventListener('click', () => {
+  setNavigationOpen(false);
+  persistSidebar(false);
+});
+
+sidebar.addEventListener('click', event => {
+  if (mobileMedia.matches && shell.classList.contains('nav-open') && event.target.closest('.nav-item, .brand')) {
+    setNavigationOpen(false);
+    persistSidebar(false);
+  }
+});
+
+sidebar.addEventListener('pointerover', event => {
+  if (event.pointerType === 'touch') return;
+  const target = event.target.closest('[data-tooltip]');
+  if (target && sidebar.contains(target)) {
+    if (target !== tooltipTarget) showTooltip(target);
+  } else {
+    hideTooltip();
+  }
+});
+sidebar.addEventListener('pointerleave', hideTooltip);
+sidebar.addEventListener('focusin', event => {
+  const target = event.target.closest('[data-tooltip]');
+  if (target && target.matches(':focus-visible')) showTooltip(target);
+});
+sidebar.addEventListener('focusout', event => {
+  if (!sidebar.contains(event.relatedTarget) || !event.relatedTarget?.closest?.('[data-tooltip]')) hideTooltip();
+});
+primaryNav.addEventListener('scroll', hideTooltip);
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && mobileMedia.matches && shell.classList.contains('nav-open')) {
+    setNavigationOpen(false);
+    persistSidebar(false);
+    navToggle.focus();
   }
 });
 
@@ -87,7 +159,7 @@ function renderNavigation() {
     link.dataset.app = app.id;
     const name = app.status === 'ready' ? app.name : `${app.name} · ${labels[app.status]}`;
     link.setAttribute('aria-label', name);
-    link.title = name;
+    link.dataset.tooltip = name;
     link.append(icon(app.icon), element('span', 'nav-label', app.name));
     if (app.status !== 'ready') {
       const dot = element('span', 'nav-pending');
@@ -105,10 +177,13 @@ function renderDirectory() {
     if (app.status === 'ready') {
       const link = element('a', 'app-entry');
       link.href = `#/app/${app.id}`;
+      if (app.description) link.title = app.description;
       link.append(icon(app.icon), element('span', '', app.name));
       item.append(link);
     } else {
-      item.append(element('span', 'app-unavailable', `${app.name} · ${labels[app.status]}`));
+      const unavailable = element('span', 'app-unavailable', `${app.name} · ${labels[app.status]}`);
+      if (app.description) unavailable.title = app.description;
+      item.append(unavailable);
     }
     list.append(item);
   }
@@ -142,10 +217,22 @@ function stopLoading() {
   }
   activeFrame = null;
 }
-function overlay(title, detail, loading = false) {
+const statusIcons = { error: 'alert', maintenance: 'wrench', pending: 'info' };
+function overlay(title, detail, loading = false, tone = 'error') {
   $('frame-overlay').hidden = false;
   $('frame-spinner').hidden = !loading;
+  const statusIcon = $('frame-status-icon');
+  if (loading) {
+    statusIcon.hidden = true;
+    delete statusIcon.dataset.tone;
+    statusIcon.replaceChildren();
+  } else {
+    statusIcon.hidden = false;
+    statusIcon.dataset.tone = tone;
+    statusIcon.replaceChildren(icon(statusIcons[tone] || 'alert'));
+  }
   $('retry-app').hidden = loading || config.apps.find(app => app.id === current)?.status !== 'ready';
+  $('back-home').hidden = loading;
   $('frame-message').textContent = title;
   $('frame-detail').textContent = detail;
 }
@@ -156,7 +243,8 @@ async function openApp(app, { reload = false } = {}) {
   $('retry-app').hidden = app.status !== 'ready';
   if (reload || app.status !== 'ready') discardFrame(appFrames.get(app.id));
   if (app.status !== 'ready') {
-    overlay(app.status === 'maintenance' ? '应用正在维护' : '应用尚未接入', app.status === 'maintenance' ? '请稍后重试，或先返回工作台使用其他应用。' : '该应用接入完成后将在这里开放，请先使用工作台中已接入的应用。');
+    const tone = app.status === 'maintenance' ? 'maintenance' : 'pending';
+    overlay(app.status === 'maintenance' ? '应用正在维护' : '应用尚未接入', app.status === 'maintenance' ? '请稍后重试，或先返回工作台使用其他应用。' : '该应用接入完成后将在这里开放，请先使用工作台中已接入的应用。', false, tone);
     return;
   }
   const retained = appFrames.get(app.id);
@@ -176,7 +264,7 @@ async function openApp(app, { reload = false } = {}) {
     controller.abort();
     discardFrame(activeFrame);
     sequence++;
-    overlay('应用加载超时', '服务暂未响应。请点击“重新加载”重试，或联系应用负责人检查服务。');
+    overlay('应用加载超时', '服务暂未响应。请点击“重新加载”重试，或联系应用负责人检查服务。', false, 'error');
   }, config.platform.loadTimeoutMs);
   try {
     // Probe only a new document. Switching apps preserves the live page, not an HTTP/data cache.
@@ -203,7 +291,7 @@ async function openApp(app, { reload = false } = {}) {
       discardFrame(entry);
       if (wasActive) {
         clearTimeout(timer);
-        overlay(title, detail);
+        overlay(title, detail, false, 'error');
       }
     };
     node.addEventListener('load', () => {
@@ -226,7 +314,7 @@ async function openApp(app, { reload = false } = {}) {
     if (ownSequence !== sequence || signal.aborted) return;
     clearTimeout(timer);
     discardFrame(activeFrame);
-    overlay('暂时无法打开应用', error instanceof TypeError ? '无法连接业务应用，请检查网络或联系应用负责人。' : error.message);
+    overlay('暂时无法打开应用', error instanceof TypeError ? '无法连接业务应用，请检查网络或联系应用负责人。' : error.message, false, 'error');
   }
 }
 function navigate() {

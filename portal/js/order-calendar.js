@@ -23,20 +23,35 @@ function node(tag, text, className) {
   return el;
 }
 
+function closeIcon() {
+  const host = document.createElement('span');
+  host.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  return host.firstElementChild;
+}
+
 export function createOrderCalendar(panel, orderApp) {
   const find = selector => panel.querySelector(selector);
   const body = find('tbody'), detail = find('.calendar-detail');
   const status = find('.calendar-status'), retry = find('.calendar-retry');
+  const currentMonthButton = find('[data-month-step="0"]');
   let month = new Date(today().slice(0, 7) + '-01T00:00:00Z');
   let selected = null, manual = [], subjects = [], request;
   let pending = 0, errors = [];
 
+  function closeDetails({ restoreFocus = false } = {}) {
+    if (!selected) return;
+    const previous = selected;
+    selected = null;
+    render();
+    if (restoreFocus) body.querySelector(`[data-date="${previous}"] button`)?.focus({ preventScroll: true });
+  }
+
   function render() {
     const days = new Map(), names = new Map(), seenStages = new Set();
-    function add(entry, source) {
+    function add(entry, source, kind) {
       if (!entry || typeof entry.text !== 'string' || !entry.text.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) return;
       if (!days.has(entry.date)) days.set(entry.date, []);
-      days.get(entry.date).push({ text: entry.text, source });
+      days.get(entry.date).push({ text: entry.text, source, kind });
     }
     for (const subject of subjects) {
       if (!subject) continue;
@@ -46,17 +61,18 @@ export function createOrderCalendar(panel, orderApp) {
         const key = JSON.stringify([entry.date, entry.text]);
         if (seenStages.has(key)) continue;
         seenStages.add(key);
-        add(entry, '阶段事件');
+        add(entry, '阶段事件', 'stage');
       }
     }
     for (const entry of manual) {
-      if (entry) add(entry, entry.subject === '*' ? '全部范围' : names.get(entry.subject) || entry.subject);
+      if (entry) add(entry, entry.subject === '*' ? '全部范围' : names.get(entry.subject) || entry.subject, 'note');
     }
 
     const focused = body.contains(document.activeElement) ? document.activeElement.closest('td')?.dataset.date : null;
     const first = month.getTime(), next = new Date(first);
     next.setUTCMonth(next.getUTCMonth() + 1);
     const currentDay = today();
+    if (currentMonthButton) currentMonthButton.disabled = dateKey(month).slice(0, 7) === currentDay.slice(0, 7);
     find('.calendar-month').textContent = `${month.getUTCFullYear()}年${month.getUTCMonth() + 1}月`;
     const rows = document.createDocumentFragment();
     for (let start = first - ((month.getUTCDay() + 6) % 7) * DAY; start < next; start += 7 * DAY) {
@@ -69,7 +85,8 @@ export function createOrderCalendar(panel, orderApp) {
         const date = new Date(start + offset * DAY), key = dateKey(date);
         const cell = node('td'), entries = days.get(key) || [];
         cell.dataset.date = key;
-        if (date < first || date >= next) cell.className = 'adjacent-day';
+        if (date < first || date >= next) cell.classList.add('adjacent-day');
+        if (offset >= 5) cell.classList.add('weekend-day');
         const tile = node(entries.length ? 'button' : 'div', undefined, 'calendar-day');
         const day = node('time', String(date.getUTCDate()));
         day.dateTime = key;
@@ -80,7 +97,10 @@ export function createOrderCalendar(panel, orderApp) {
           tile.setAttribute('aria-label', `${key}，${entries.length}条标注`);
           tile.setAttribute('aria-expanded', String(selected === key));
           tile.setAttribute('aria-controls', detail.id);
-          for (const entry of entries.slice(0, 2)) tile.append(node('span', entry.text, 'calendar-snippet'));
+          for (const entry of entries.slice(0, 2)) {
+            const snippetClass = entry.kind === 'stage' ? 'calendar-snippet calendar-snippet--stage' : 'calendar-snippet';
+            tile.append(node('span', entry.text, snippetClass));
+          }
           if (entries.length > 2) tile.append(node('span', '+' + (entries.length - 2), 'calendar-more'));
           tile.append(node('span', `${entries.length}条`, 'calendar-count'));
           tile.addEventListener('click', () => {
@@ -100,11 +120,22 @@ export function createOrderCalendar(panel, orderApp) {
     detail.hidden = !active;
     detail.replaceChildren();
     if (active) {
-      detail.append(node('h3', `${selected} · ${active.length}条标注`));
+      const detailHeader = node('div', undefined, 'calendar-detail-header');
+      detailHeader.append(node('h3', `${selected} · ${active.length}条标注`));
+      const closeButton = node('button', undefined, 'calendar-detail-close');
+      closeButton.type = 'button';
+      closeButton.setAttribute('aria-label', '关闭当日标注');
+      closeButton.append(closeIcon());
+      closeButton.addEventListener('click', () => closeDetails({ restoreFocus: true }));
+      detailHeader.append(closeButton);
+      detail.append(detailHeader);
       const list = node('ul');
       for (const entry of active) {
         const item = node('li');
-        if (entry.source) item.append(node('span', entry.source, 'calendar-source'));
+        if (entry.source) {
+          const sourceClass = entry.kind === 'stage' ? 'calendar-source calendar-source--stage' : 'calendar-source';
+          item.append(node('span', entry.source, sourceClass));
+        }
         item.append(document.createTextNode(entry.text));
         list.append(item);
       }
@@ -159,6 +190,12 @@ export function createOrderCalendar(panel, orderApp) {
       render();
     });
   }
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && selected) {
+      event.stopPropagation();
+      closeDetails({ restoreFocus: true });
+    }
+  });
   retry.addEventListener('click', refresh);
   return { refresh, hide };
 }

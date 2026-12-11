@@ -11,9 +11,9 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=home-reconciliation-1">
-  <script src="./js/frame-account.js?v=home-reconciliation-1"></script>
-  <script type="module" src="./js/portal.js?v=home-reconciliation-1"></script>
+  <link rel="stylesheet" href="./css/portal.css?v=ui-polish-20261211">
+  <script src="./js/frame-account.js?v=ui-polish-20261211"></script>
+  <script type="module" src="./js/portal.js?v=ui-polish-20261211"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
@@ -26,11 +26,12 @@
         </a>
       </div>
       <nav id="primary-navigation" class="primary-navigation" aria-label="工作台导航">
-        <a class="nav-item home-link" href="#/home" id="home-link" aria-label="工作台" title="工作台"><span data-icon="grid"></span><span class="nav-label">工作台</span></a>
+        <a class="nav-item home-link" href="#/home" id="home-link" aria-label="工作台" data-tooltip="工作台"><span data-icon="grid"></span><span class="nav-label">工作台</span></a>
         <div id="app-nav"></div>
       </nav>
-      <button id="nav-toggle" class="nav-toggle" type="button" aria-label="展开应用导航" title="展开应用导航" aria-expanded="false" aria-controls="primary-navigation"><span data-icon="panel"></span><span class="nav-label" aria-hidden="true">收起导航</span></button>
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-label="展开应用导航" data-tooltip="展开应用导航" aria-expanded="false" aria-controls="primary-navigation"><span data-icon="panel"></span><span class="nav-label" aria-hidden="true">收起导航</span></button>
     </aside>
+    <div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
 
     <main id="main" tabindex="-1">
       <div id="boot-state" class="empty-state" role="status"><span class="spinner"></span><h1>正在准备工作空间</h1><p>加载应用配置…</p></div>
@@ -38,10 +39,15 @@
         <h1 id="home-title">智选车计划部工作台</h1>
         <section id="reconciliation-panel" class="reconciliation-panel" aria-labelledby="reconciliation-title">
           <header class="reconciliation-header">
-            <h2 id="reconciliation-title">资料对账</h2>
-            <span class="reconciliation-batch"></span>
-            <span class="reconciliation-status" role="status"></span>
-            <button class="secondary-button reconciliation-retry" type="button" hidden>重试</button>
+            <div class="reconciliation-title-group">
+              <h2 id="reconciliation-title">资料对账</h2>
+              <span class="reconciliation-batch"></span>
+            </div>
+            <div class="reconciliation-actions">
+              <span class="reconciliation-status" role="status"></span>
+              <a class="reconciliation-link" href="#/app/sop" hidden>前往 SOP管理</a>
+              <button class="secondary-button reconciliation-retry" type="button" hidden>重试</button>
+            </div>
           </header>
           <ul id="reconciliation-issues" hidden></ul>
           <button class="reconciliation-toggle" type="button" aria-controls="reconciliation-issues" aria-expanded="false" hidden></button>
@@ -49,17 +55,19 @@
         <section class="order-calendar" id="workbench-calendar" aria-labelledby="calendar-title">
           <header class="calendar-heading">
             <div><h2 id="calendar-title">订单日历</h2><p class="calendar-month" aria-live="polite"></p></div>
-            <div class="calendar-nav" role="group" aria-label="选择月份">
-              <button type="button" data-month-step="-1" aria-label="上个月">‹</button>
-              <button type="button" data-month-step="0">本月</button>
-              <button type="button" data-month-step="1" aria-label="下个月">›</button>
+            <div class="calendar-controls">
+              <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="calendar-retry" type="button" hidden>重试</button></div>
+              <div class="calendar-nav" role="group" aria-label="选择月份">
+                <button type="button" data-month-step="-1" aria-label="上个月"><span data-icon="chevron-left"></span></button>
+                <button type="button" data-month-step="0">本月</button>
+                <button type="button" data-month-step="1" aria-label="下个月"><span data-icon="chevron-right"></span></button>
+              </div>
             </div>
           </header>
           <table aria-labelledby="calendar-title">
             <thead><tr><th scope="col">周次</th><th scope="col">一</th><th scope="col">二</th><th scope="col">三</th><th scope="col">四</th><th scope="col">五</th><th scope="col">六</th><th scope="col">日</th></tr></thead>
             <tbody></tbody>
           </table>
-          <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="calendar-retry" type="button" hidden>重试</button></div>
           <section id="calendar-day-details" class="calendar-detail" aria-label="当日标注" hidden></section>
         </section>
         <nav class="home-directory" aria-labelledby="directory-title">
@@ -70,10 +78,11 @@
 
       <section id="app-view" class="app-view" hidden aria-labelledby="app-title">
         <h1 id="app-title" class="sr-only"></h1>
-        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><span id="frame-spinner" class="spinner"></span><h2 id="frame-message"></h2><p id="frame-detail"></p><button id="retry-app" class="secondary-button" hidden><span data-icon="refresh"></span>重新加载</button></div></div>
+        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><h2 id="frame-message"></h2><p id="frame-detail"></p><div id="frame-actions" class="frame-actions"><button id="retry-app" class="secondary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>
       </section>
     </main>
   </div>
+  <div id="nav-tooltip" class="nav-tooltip" role="tooltip" hidden></div>
   <noscript><div class="noscript">请启用 JavaScript 以使用业务应用导航。</div></noscript>
 </body>
 </html>
