@@ -8,7 +8,6 @@
   "sopSecret": "",
   "vehicleSecret": "",
   "sharedDirectory": "shared",
-  "sopSharedConfig": "config/shared_config.py",
   "quicklookSourceBase": "shared",
   "databaseDirectory": "database"
 }

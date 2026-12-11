@@ -35,7 +35,7 @@ try {
     }
     $configFile=Join-Path $runtime 'config.json';Assert-DeliveryNoLink $configFile
     if(-not(Test-Path -LiteralPath $configFile)){
-        if($Action -ne 'Prepare'){throw 'Run prepare.cmd and supply the real rules/data first.'}
+        if($Action -ne 'Prepare'){throw 'Run prepare.cmd and supply the application data first.'}
         $config=Get-Content -LiteralPath (Join-Path $package 'runtime.example.json') -Raw -Encoding UTF8|ConvertFrom-Json
         $config.proxySecret=New-Secret;$config.sopSecret=New-Secret;$config.vehicleSecret=New-Secret
         Write-DeliveryJson $configFile $config
@@ -46,11 +46,9 @@ try {
     $databaseDirectory=if($null -ne $config.PSObject.Properties['databaseDirectory']){[string]$config.databaseDirectory}else{'data'}
     $null=Private-Path $databaseDirectory
     if($Action -eq 'Prepare'){
-        $rulesPath=if($config.PSObject.Properties['sopSharedConfig']){Private-Path $config.sopSharedConfig}
         foreach($dir in @('config','logs',$databaseDirectory,($config.sharedDirectory+'/原始销量'))){
             [void][IO.Directory]::CreateDirectory((Private-Path $dir))
         }
-        if($rulesPath){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $rulesPath))}
         $bindings=ConvertFrom-DeliveryJson (Get-Content -LiteralPath (Join-Path $package 'bindings.json') -Raw -Encoding UTF8) 'bindings.json'
         foreach($id in $manifest.applications){
             $binding=$bindings.PSObject.Properties[$id].Value
@@ -63,10 +61,9 @@ try {
             [void][IO.Directory]::CreateDirectory((Private-Path $relative))
         }
         Write-Host ('数据目录已准备好：'+$runtime)
-        if($rulesPath){Write-Host ('车型配置的订单脚本发布目标：'+$rulesPath)}
         Write-Host ('共享文件目录：'+(Join-Path $runtime $config.sharedDirectory))
         Write-Host ('应用数据根目录：'+(Join-Path $runtime $databaseDirectory))
-        if($manifest.complete){Write-Host '放好规则和业务数据后，双击 preview.cmd 在本机试运行。'}
+        if($manifest.complete){Write-Host '放好业务数据后，双击 preview.cmd 在本机试运行。'}
         return
     }
     if($AppId -and $AppId -notin $manifest.applications){throw 'AppId is not included in this delivery.'}

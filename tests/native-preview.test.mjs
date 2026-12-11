@@ -65,7 +65,7 @@ async function fixture(t,{dynamic=true,staticChild=false}={}){
   const applications=['planhub',...apps.map(app=>app.id)],versions=Object.fromEntries(applications.map(id=>[id,'fixture-v1']));
   const manifest={schemaVersion:2,platform:'windows/amd64+linux/amd64',complete:true,contractHash:sha(JSON.stringify(runtimeContract(bindings))),applications,versions,files:await hashFiles(packageRoot)};
   await put(path.join(packageRoot,'delivery.json'),manifest);
-  const config={schemaVersion:1,publicOrigin:ORIGIN,listenAddress:'127.0.0.1',port:PORT,proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',sopSharedConfig:'config/shared_config.py',quicklookSourceBase:'shared',preview:{schemaVersion:1,user:'DEPT\\fixture-user',sourceDirectory:path.join(root,'planhub-runtime'),createdAt:new Date().toISOString()}};
+  const config={schemaVersion:1,publicOrigin:ORIGIN,listenAddress:'127.0.0.1',port:PORT,proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',quicklookSourceBase:'shared',preview:{schemaVersion:1,user:'DEPT\\fixture-user',sourceDirectory:path.join(root,'planhub-runtime'),createdAt:new Date().toISOString()}};
   await put(path.join(runtimeRoot,'config.json'),config);await mkdir(config.preview.sourceDirectory,{recursive:true});
   const fake=path.join(root,'fixture-service.mjs');
   await put(fake,"import http from 'node:http';const port=Number(process.argv[2]);const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/healthz'?{ok:true,app:'vehicle-config'}:{user:req.headers['x-config-user'],secret:req.headers['x-config-proxy-key']}));});server.listen(port,'127.0.0.1');");

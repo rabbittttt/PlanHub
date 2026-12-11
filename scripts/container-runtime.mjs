@@ -24,7 +24,6 @@ export function validateRuntime(config,{allowLegacyPreview=false}={}){
   }
   for(const key of ['proxySecret','sopSecret','vehicleSecret'])if(!/^[a-zA-Z0-9_-]{32,}$/.test(config[key]??''))throw new Error('Missing external secret: '+key);
   for(const key of ['sharedDirectory','quicklookSourceBase'])privatePath('/runtime',config[key]);
-  if(config.sopSharedConfig!==undefined)privatePath('/runtime',config.sopSharedConfig);
   if(config.databaseDirectory!==undefined)privatePath('/runtime',config.databaseDirectory);
   if(Object.hasOwn(config,'preview'))validatePreviewConfig(config,{allowLegacy:allowLegacyPreview});
   return config;
@@ -69,7 +68,7 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   env.PLANHUB_APP_DATA_DIR=data;
   env.PLANHUB_APP_LOG_DIR=pathApi.join(runtime,'logs',id);
   if(id==='sop'){env.SOP_LOCAL_RELEASE_SECRET=config.sopSecret;env.SOP_PYTHON_PATH=python;env.SOP_LOG_DIR=pathApi.join(runtime,'logs','sop');}
-  if(id==='vehicle-config'){env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;if(config.sopSharedConfig)env.VEHICLE_CONFIG_SHARED_CONFIG=localPath(config.sopSharedConfig);}
+  if(id==='vehicle-config')env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;
   if(id==='quicklook')env.DATA_QUICKLOOK_SOURCE_BASE=localPath(config.quicklookSourceBase);
   return {args,env,data,shared,vehicleRulesDb:pathApi.join(vehicleData,'rules','rules.sqlite3'),healthExpected:Object.fromEntries(Object.entries(binding.healthExpected??{}).map(([k,v])=>[k,typeof v==='string'?expand(v,tokens):v]))};
 }

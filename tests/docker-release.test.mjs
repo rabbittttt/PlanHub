@@ -18,7 +18,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const profilePath=path.join(root,'deploy/publish.example.json');
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const json=(file,value)=>writeFile(file,JSON.stringify(value,null,2)+'\n');
-const config={schemaVersion:1,publicOrigin:'https://portal.internal',proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',sopSharedConfig:'config/shared_config.py',quicklookSourceBase:'shared'};
+const config={schemaVersion:1,publicOrigin:'https://portal.internal',proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',quicklookSourceBase:'shared'};
 async function temporary(t){const dir=await mkdtemp(path.join(os.tmpdir(),'planhub-docker-'));t.after(()=>rm(dir,{recursive:true,force:true}));return dir;}
 async function release(base,id,files,{type='static',healthPath='/',entryPoint=type==='static'?'index.html':'server.py'}={}){
   const directory=path.join(base,id);await mkdir(path.join(directory,'payload'),{recursive:true});const entries=[];

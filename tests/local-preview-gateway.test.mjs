@@ -8,7 +8,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {createContainerPortal,validateRuntime} from '../scripts/container-runtime.mjs';
 import {LOCAL_PREVIEW_ORIGIN,validatePreviewConfig,startLocalPreviewPortal} from '../scripts/local-preview-gateway.mjs';
 
-const configuration=()=>({schemaVersion:1,publicOrigin:LOCAL_PREVIEW_ORIGIN,port:4173,listenAddress:'127.0.0.1',proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',sopSharedConfig:'config/shared_config.py',quicklookSourceBase:'shared',preview:{schemaVersion:1,user:'DEPT\\alice',sourceDirectory:'original-runtime',createdAt:'2026-11-13T00:00:00.000Z'}});
+const configuration=()=>({schemaVersion:1,publicOrigin:LOCAL_PREVIEW_ORIGIN,port:4173,listenAddress:'127.0.0.1',proxySecret:'a'.repeat(64),sopSecret:'b'.repeat(64),vehicleSecret:'c'.repeat(64),sharedDirectory:'shared',quicklookSourceBase:'shared',preview:{schemaVersion:1,user:'DEPT\\alice',sourceDirectory:'original-runtime',createdAt:'2026-11-13T00:00:00.000Z'}});
 const listen=(server,port=0)=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>resolve(server.address().port));});
 async function close(server){if(server.listening){server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));}}
 function request(port,{url='/',method='GET',headers={Host:'127.0.0.1:4173'},body}={}){

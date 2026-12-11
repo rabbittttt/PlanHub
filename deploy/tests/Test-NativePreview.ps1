@@ -117,6 +117,7 @@ try{
     & $entry -Action Start -Snapshot
     $statePath=Join-Path $scratch 'planhub-preview/active.json';$state=Get-Content -LiteralPath $statePath -Raw|ConvertFrom-Json
     $runtime=Join-Path (Join-Path $scratch 'planhub-preview') $state.snapshot
+    Check (-not(Test-Path -LiteralPath (Join-Path $runtime 'config/shared_config.py'))) 'Preview copied the retired rules script from an older configuration'
     $config=Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw|ConvertFrom-Json
     Check ($config.publicOrigin -ceq 'http://127.0.0.1:4173' -and $config.port -eq 4173 -and $config.listenAddress -ceq '127.0.0.1') 'Preview did not use the fixed loopback browser origin'
     Check ($config.preview.user -match '^[\x20-\x7e]+$' -and $config.preview.user.Contains('\')) 'Launching Windows identity was not recorded'

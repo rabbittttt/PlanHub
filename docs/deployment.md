@@ -45,7 +45,6 @@ planhub/
 │  └─ delivery.json             本包的应用版本和文件校验清单
 └─ planhub-runtime/             B 上长期保留，后续版本共用
    ├─ config.json               B 的运行配置，第四步在这里填公司访问地址
-   ├─ config/shared_config.py   车型配置可选的订单脚本发布目标
    ├─ shared/                   部门共享 Excel 及业务子目录
    ├─ database/                 各应用保存的记录，按应用分目录
    └─ logs/
@@ -60,7 +59,6 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
    | 从哪里取 | 放到 B 的哪里 |
    |---|---|
-   | A 的 `../订单分析/scripts/config/shared_config.py`（车型配置可选的订单脚本发布目标） | `planhub-runtime/config/shared_config.py`（默认位置，由 `config.json` 的 `sopSharedConfig` 指定） |
    | 部门共享 Excel 及其业务子目录；A 上默认在 `../工作台数据/shared/` | 将目录**里面的内容**放到 `planhub-runtime/shared/`，保留子目录名，包括预留的 `原始销量/` |
    | 需要带到 B 的应用记录；A 上在 `../工作台数据/database/` | 停止写入源数据的服务并备份，再把所需应用子目录放到 `planhub-runtime/database/`。跳过 SOP 的 `service.json`、`service.pid`。从空数据开始的应用保留空目录即可 |
 
