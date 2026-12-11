@@ -382,7 +382,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   return {reused,port:PORT,instanceId:current.instanceId};
 }
 
-export async function stopNativePreview(runtimeRoot){
+export async function stopNativePreview(runtimeRoot,{checkOwnerFile=access}={}){
   await noPreviewLinks(runtimeRoot);
   const direct=path.basename(runtimeRoot)==='planhub-runtime';
   const config=validateRuntime(await readJson(path.join(runtimeRoot,direct?'native-preview.json':'config.json')),{allowLegacyPreview:true});
@@ -401,8 +401,16 @@ export async function stopNativePreview(runtimeRoot){
   console.log('正在等待旧门户及其子进程退出，并核对运行记录是否已释放：'+ownerFile);
   // Allow a request accepted before shutdown to finish. A timeout leaves the
   // runtime claimed, so another worker cannot start on top of it.
+  let deniedChecks=0;
   for(let attempt=0;attempt<1350;attempt++){
-    try{await access(ownerFile);}catch(error){
+    try{await checkOwnerFile(ownerFile);}catch(error){
+      // Windows can temporarily deny access while the exiting owner unlinks this file.
+      if((error.code==='EPERM'||error.code==='EACCES')&&deniedChecks<20){
+        if(deniedChecks===0)console.log('运行记录暂时无法访问，正在重新核对旧服务退出状态。');
+        deniedChecks++;
+        await delay(100);
+        continue;
+      }
       if(error.code!=='ENOENT'){
         console.error('旧门户已接受停止请求，但无法确认运行记录已释放。请核对当前 Windows 账户对该记录的访问权限，以及旧进程是否仍在退出。');
         throw error;
