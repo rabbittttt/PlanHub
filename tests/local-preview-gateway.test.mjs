@@ -101,7 +101,16 @@ test('the inner portal still requires authenticated headers, and a formal portal
   const formal={...f.config};delete formal.preview;
   const server=createContainerPortal(f.directory,{},formal);const port=await listen(server);t.after(()=>close(server));
   assert.equal((await request(port)).status,403);
-  assert.equal((await request(port,{headers:{Host:'127.0.0.1:4173','X-PlanHub-Key':formal.proxySecret,'X-PlanHub-User':'DEPT\\alice'}})).status,200);
+  const headers={Host:'127.0.0.1:4173','X-PlanHub-Key':formal.proxySecret,'X-PlanHub-User':'u00001234'};
+  for(const user of ['u00001234','DEPT\\alice','alice@dept.internal']){
+    assert.equal((await request(port,{headers:{...headers,'X-PlanHub-User':user}})).status,200);
+  }
+  for(const invalid of [
+    {...headers,'X-PlanHub-Key':'wrong'},{...headers,Host:'other.internal'},
+    {...headers,'X-PlanHub-User':'user name'},{...headers,'X-PlanHub-User':'a'.repeat(101)},
+  ])assert.equal((await request(port,{headers:invalid})).status,403);
+  assert.equal((await request(inner,{url:'/sop/api/session',headers})).status,200);
+  assert.equal(f.calls.at(-1).headers['x-sop-user'],'b64:'+Buffer.from('u00001234').toString('base64'));
 });
 
 test('closing preview closes its private authenticated listener; failed outer startup leaves no inner listener',async t=>{
