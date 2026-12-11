@@ -284,6 +284,47 @@ exit $LASTEXITCODE
   assert.equal(await readFile(path.join(runtime,'logs'),'utf8'),'preserve this file');
 });
 
+test('publish batch logs progress before exit, accepts menu input and preserves the native failure',{skip:process.platform!=='win32'},async t=>{
+  const base=await temporary(t),workspace=path.join(base,'打包 测试');
+  const logDirectory=path.join(workspace,'logs','publish');
+  await mkdir(path.join(workspace,'deploy','windows'),{recursive:true});
+  await cp(path.join(root,'发布应用.bat'),path.join(workspace,'发布应用.bat'));
+  await cp(path.join(root,'deploy/windows/deployment-log.ps1'),path.join(workspace,'deploy/windows/deployment-log.ps1'));
+  await writeFile(path.join(workspace,'deploy/Publish-App.ps1'),`\ufeffparam([string]$Version)
+if ($Version -ne 'test version') {exit 41}
+Write-Host '正在打包测试应用'
+if ((Read-Host '选择打包方式') -ne '0') {exit 42}
+& node.exe (Join-Path $PSScriptRoot 'build.mjs')
+exit $LASTEXITCODE
+`);
+  await writeFile(path.join(workspace,'deploy/build.mjs'),`
+import {readdir, readFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
+const directory='logs/publish';
+const [name]=await readdir(directory);
+const deadline=Date.now()+5000;
+while (!(await readFile(directory+'/'+name,'utf8')).includes('正在打包测试应用')) {
+  if (Date.now()>=deadline) throw new Error('No live publish progress');
+  await delay(50);
+}
+console.error('子进程打包失败');
+process.exitCode=17;
+`);
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'));
+  const result=spawnSync('cmd.exe',['/d','/c','发布应用.bat -Version "test version"'],{
+    cwd:workspace,env,encoding:'utf8',input:'0\r\nx\r\n',windowsHide:true,timeout:30000,
+  });
+  assert.equal(result.status,17,result.error?.message||result.stdout+result.stderr);
+  const names=await readdir(logDirectory);
+  assert.equal(names.length,1);
+  assert.match(names[0],/^\d{8}-\d{6}-\d{3}-publish-[0-9a-f]{8}\.log$/);
+  const log=await readFile(path.join(logDirectory,names[0]),'utf8');
+  assert.match(log,/\[\d{4}-\d{2}-\d{2}T[^\]]+\] .*正在打包测试应用/);
+  assert.match(log,/子进程打包失败/);
+  assert.match(log,/exitCode=17.*耗时/);
+  assert.ok(result.stdout.includes(names[0]),result.stdout);
+});
+
 test('prepare creates the vehicle catalog inside the configured shared root without a duplicate private directory',{skip:process.platform!=='win32'},async t=>{
   const base=await temporary(t),app=await release(base,'vehicle-config',{'server.py':'# fixture only','requirements.txt':''},{type:'service',healthPath:'/healthz'});
   const portal=await release(base,'planhub',{'index.html':'portal','config/apps.json':'{"groups":[{"apps":[{"id":"vehicle-config","enabled":true}]}]}'});

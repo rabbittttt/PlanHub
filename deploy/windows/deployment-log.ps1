@@ -1,13 +1,18 @@
 ﻿#requires -Version 5.1
 # Each CMD runs this wrapper in a fresh Windows PowerShell host. Keep the action
 # in its own host so its normal parameter binding, native stderr and exit code survive.
-param([ValidateSet('prepare','preview','stop-preview','build-docker','start-docker','stop-docker')][string]$Operation)
+param([ValidateSet('publish','prepare','preview','stop-preview','build-docker','start-docker','stop-docker')][string]$Operation)
 $forward = $args
 $package = $PSScriptRoot
-$runtime = Join-Path (Split-Path -Parent $package) 'planhub-runtime'
-$directoryOption = if ($Operation -in @('preview','stop-preview')) {'-SourceDirectory'} else {'-RuntimeDirectory'}
-for ($i=0; $i+1 -lt $forward.Count; $i++) {
-    if ($forward[$i] -ieq $directoryOption) { $runtime = $forward[$i+1]; break }
+if ($Operation -eq 'publish') {
+    $package = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $logLabel = '本次打包日志'
+    $directoryLabel = '源码目录'
+    $fallbackDirectory = 'planhub-publish-logs'
+} else {
+    $logLabel = '本次部署日志'
+    $directoryLabel = '版本目录'
+    $fallbackDirectory = 'planhub-deployment-logs'
 }
 
 function Open-DeploymentLog([string]$directory, [string]$name) {
@@ -32,15 +37,25 @@ function Open-DeploymentLog([string]$directory, [string]$name) {
 $logName = '{0}-{1}-{2}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'),$Operation,([Guid]::NewGuid().ToString('N').Substring(0,8))
 $writer = $null
 try {
-    $runtime = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($runtime).TrimEnd('\','/')
-    if (!$runtime -or $runtime -eq [IO.Path]::GetPathRoot($runtime).TrimEnd('\','/') -or
-        $runtime -ieq $package -or $runtime.StartsWith($package+'\',[StringComparison]::OrdinalIgnoreCase) -or
-        $package.StartsWith($runtime+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid external runtime directory' }
-    if ($Operation -ne 'prepare' -and ![IO.Directory]::Exists($runtime)) { throw 'Runtime directory has not been prepared' }
-    $writer = Open-DeploymentLog (Join-Path $runtime 'logs/deployment') $logName
+    if ($Operation -eq 'publish') {
+        $logDirectory = Join-Path $package 'logs/publish'
+    } else {
+        $runtime = Join-Path (Split-Path -Parent $package) 'planhub-runtime'
+        $directoryOption = if ($Operation -in @('preview','stop-preview')) {'-SourceDirectory'} else {'-RuntimeDirectory'}
+        for ($i=0; $i+1 -lt $forward.Count; $i++) {
+            if ($forward[$i] -ieq $directoryOption) { $runtime = $forward[$i+1]; break }
+        }
+        $runtime = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($runtime).TrimEnd('\','/')
+        if (!$runtime -or $runtime -eq [IO.Path]::GetPathRoot($runtime).TrimEnd('\','/') -or
+            $runtime -ieq $package -or $runtime.StartsWith($package+'\',[StringComparison]::OrdinalIgnoreCase) -or
+            $package.StartsWith($runtime+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid external runtime directory' }
+        if ($Operation -ne 'prepare' -and ![IO.Directory]::Exists($runtime)) { throw 'Runtime directory has not been prepared' }
+        $logDirectory = Join-Path $runtime 'logs/deployment'
+    }
+    $writer = Open-DeploymentLog $logDirectory $logName
 } catch {
-    Write-Warning '运行目录无法保存本次部署日志，尝试写入当前用户的临时目录。'
-    try { $writer = Open-DeploymentLog (Join-Path ([IO.Path]::GetTempPath()) 'planhub-deployment-logs') $logName }
+    Write-Warning ('无法保存'+$logLabel+'，尝试写入当前用户的临时目录。')
+    try { $writer = Open-DeploymentLog (Join-Path ([IO.Path]::GetTempPath()) $fallbackDirectory) $logName }
     catch { Write-Warning '临时目录也无法写入，本次操作的输出仅显示在窗口中。' }
 }
 function Write-DeploymentLine([string]$text) {
@@ -52,7 +67,7 @@ function Write-DeploymentLine([string]$text) {
     if ($script:writer) {
         try { $script:writer.WriteLine(('[{0}] {1}' -f ([DateTimeOffset]::Now.ToString('o')),$text)) }
         catch {
-            Write-Warning '写入部署日志时失败，后续输出仍会显示在窗口中。'
+            Write-Warning '写入日志时失败，后续输出仍会显示在窗口中。'
             $script:writer.Dispose()
             $script:writer = $null
         }
@@ -61,6 +76,7 @@ function Write-DeploymentLine([string]$text) {
 }
 
 $child = switch ($Operation) {
+    'publish'      { @('deploy/Publish-App.ps1') }
     'prepare'      { @('deploy.ps1','-Action','Prepare') }
     'preview'      { @('preview.ps1','-Action','Start','-OpenBrowser') }
     'stop-preview' { @('preview.ps1','-Action','Stop') }
@@ -75,8 +91,8 @@ $result = 1
 $encoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    if ($writer) { Write-Host ('本次部署日志：'+$writer.BaseStream.Name) }
-    Write-DeploymentLine ("开始：$Operation   版本目录：$package")
+    if ($writer) { Write-Host ($logLabel+'：'+$writer.BaseStream.Name) }
+    Write-DeploymentLine ("开始：$Operation   "+$directoryLabel+'：'+$package)
     # Keep stderr records as text, including those printed before a native exit.
     & "$PSHOME\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File @child @forward 2>&1 |
         ForEach-Object { Write-DeploymentLine $_.ToString() }
@@ -86,7 +102,7 @@ try {
 } finally {
     Write-DeploymentLine ('完成：{0}   exitCode={1}   耗时 {2:N1} 秒' -f $Operation,$result,$started.Elapsed.TotalSeconds)
     if ($writer) {
-        Write-Host ('本次部署日志：'+$writer.BaseStream.Name)
+        Write-Host ($logLabel+'：'+$writer.BaseStream.Name)
         $writer.Dispose()
     }
     [Console]::OutputEncoding = $encoding

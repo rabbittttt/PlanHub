@@ -35,14 +35,19 @@ if (-not $BuildOnly -and -not $All) {
     if($NonInteractive){throw 'Use -All to package all applications, optionally with -WithoutRuntime.'}
     Write-Host '0. 打包全部应用及 Windows 运行环境（首次交付选此项）'
     Write-Host '1. 打包全部应用，仅程序（B 复用旧完整包的运行环境）'
-    $selected=Read-Host '选择打包方式（0 或 1）'
+    Write-Host '输入 0 或 1，然后按回车。'
+    $selected=Read-Host
     if($selected -notin @('0','1')){throw '请输入 0 或 1。'}
     $All=$true
     $WithoutRuntime=$selected -eq '1'
 }
-if($All -and -not $WithoutRuntime){
-    & node (Join-Path $root 'scripts/build-delivery.mjs') --check-node-runtime | Out-Host
-    if($LASTEXITCODE -ne 0){throw 'Node.js runtime preflight failed. See the exact version and license error above; no applications have been rebuilt.'}
+if($All){
+    if($WithoutRuntime){Write-Host '本次打包方式：1（仅程序）'}
+    else{
+        Write-Host '本次打包方式：0（含 Windows 运行环境）'
+        & node (Join-Path $root 'scripts/build-delivery.mjs') --check-node-runtime | Out-Host
+        if($LASTEXITCODE -ne 0){throw 'Node.js runtime preflight failed. See the exact version and license error above; no applications have been rebuilt.'}
+    }
 }
 function Publish-CompleteDelivery {
     if($Version){Assert-PublishVersion $Version}
