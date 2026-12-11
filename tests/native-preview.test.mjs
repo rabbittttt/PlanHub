@@ -6,7 +6,7 @@ import net from 'node:net';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {mkdtemp,mkdir,writeFile,readFile,rm,readdir,unlink,cp,realpath} from 'node:fs/promises';
+import {access,mkdtemp,mkdir,writeFile,readFile,rm,readdir,unlink,cp,realpath} from 'node:fs/promises';
 
 // Keep fixture sockets off the user's fixed 4173 portal port. Exercise the same
 // launcher in a private temporary code copy, changing only its one exported
@@ -155,6 +155,30 @@ test('direct switch keeps an active delivery through validation and confirms the
     assert.equal(await(await fetch(ORIGIN)).text(),'not this workbench');
     assert.equal((await readJson(path.join(live,'native-direct.json'))).instanceId,retried.instanceId);
   }finally{await close(foreign);}
+});
+
+test('shutdown tolerates temporary owner-file denial but rejects persistent denial',async t=>{
+  for(const persistent of [false,true]){
+    const f=await fixture(t,{dynamic:false});
+    await runNativePreview(await loadNativePlan(f.packageRoot,f.runtimeRoot));
+    let denied=0;
+    const stopped=stopNativePreview(f.runtimeRoot,{checkOwnerFile:async filename=>{
+      assert.equal(filename,path.join(f.runtimeRoot,'native-owner.json'));
+      if(persistent||denied===0){
+        denied++;
+        throw Object.assign(new Error('owner record access denied'),{code:persistent?'EACCES':'EPERM'});
+      }
+      await access(filename);
+    }});
+    if(persistent){
+      await assert.rejects(stopped,{code:'EACCES'});
+      assert.ok(denied>1);
+    }else{
+      await stopped;
+      assert.equal(denied,1);
+      await assert.rejects(access(path.join(f.runtimeRoot,'native-owner.json')),{code:'ENOENT'});
+    }
+  }
 });
 
 test('an accepted save finishes before authenticated preview shutdown releases the data',async t=>{
