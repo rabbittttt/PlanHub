@@ -32,7 +32,11 @@ function Source-Path([string]$Value){
     if(-not $Value -or $Value -match '[\\:]' -or $Value.StartsWith('/') -or @($Value.Split('/')|Where-Object {-not $_ -or $_.StartsWith('.')}).Count){throw 'Source configuration paths must be relative to planhub-runtime.'}
     $result=[IO.Path]::GetFullPath((Join-Path $source $Value));No-Link $result;return $result
 }
-function Read-Json([string]$Path){return Get-Content -LiteralPath $Path -Raw -Encoding UTF8|ConvertFrom-Json}
+function Read-Json([string]$Path){
+    $text=Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    try{return ConvertFrom-Json -InputObject $text -ErrorAction Stop}
+    catch{throw "Invalid JSON file: $Path"}
+}
 function Save-Json([string]$Path,$Value){[IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 30)+"`n",(New-Object Text.UTF8Encoding($false)))}
 function Secret {
     $bytes=New-Object byte[] 32;$rng=[Security.Cryptography.RandomNumberGenerator]::Create()
@@ -179,7 +183,10 @@ try{
     if($null -ne $state -and $ChooseUpdate -and -not $RefreshSnapshot -and $UpdateMode -eq 'Keep'){
         Write-Host '1. 只更新程序，保留当前试运行的数据、共享文件和配置（默认）。'
         Write-Host '2. 从 planhub-runtime 的数据、共享文件和配置新建试运行副本，保留旧副本。'
-        do{$choice=Read-Host '输入 1 或 2，直接回车选择 1'}while($choice -notin @('','1','2'))
+        do{
+            Write-Host '输入 1 或 2，直接回车选择 1'
+            $choice=Read-Host
+        }while($choice -notin @('','1','2'))
         if($choice -eq '2'){$UpdateMode='Refresh'}
     }
     if($null -ne $state -and -not $RefreshSnapshot -and $UpdateMode -eq 'Keep'){

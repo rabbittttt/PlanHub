@@ -81,7 +81,7 @@ function portalPortClosed(port){
     socket.setTimeout(500,()=>finish(false));
   });
 }
-export async function stopPortal(root,port){
+export async function stopPortal(root,port,report){
   const running=await probePortal(port);
   if(!running)throw new Error('未找到可识别的门户；不会结束占用端口的其他程序。');
   if(running.workspaceId!==await workspaceId(root))throw new Error('端口属于其他工作区，不会停止。');
@@ -98,11 +98,18 @@ export async function stopPortal(root,port){
   if(record.instanceId!==running.instanceId||record.pid!==running.pid||typeof record.token!=='string')throw new Error('门户实例记录不匹配；不会停止。');
   const response=await fetch('http://127.0.0.1:'+port+STOP_PATH,{method:'POST',redirect:'error',headers:{'X-PlanHub-Control':record.token},signal:AbortSignal.timeout(3000)});
   await response.arrayBuffer();if(response.status!==202)throw new Error('门户未接受停止请求。');
+  report?.('旧门户已接受停止请求（HTTP 202，PID '+running.pid+'），正在等待监听端口 '+port+' 释放。');
   for(let attempt=0;attempt<50;attempt++){
     const current=await probePortal(port);
-    if(current&&current.instanceId!==running.instanceId)return;
+    if(current&&current.instanceId!==running.instanceId){
+      report?.('端口 '+port+' 已响应其他门户实例，旧实例不再通过此端口提供服务。');
+      return;
+    }
     // A slow shutdown can block health responses while its listener is still open.
-    if(!current&&await portalPortClosed(port))return;
+    if(!current&&await portalPortClosed(port)){
+      report?.('旧门户监听端口 '+port+' 已关闭。');
+      return;
+    }
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   throw new Error('门户仍在停止中，请稍后重试。');

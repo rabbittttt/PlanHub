@@ -52,7 +52,7 @@ export async function buildDelivery(releasePaths,destination,{withoutRuntime=fal
     for(const name of [...containerModules,...previewModules])await cp(path.join(root,'scripts',name),path.join(output,'launcher',name));
     await json(path.join(output,'bindings.json'),bindings);
     for(const name of ['deploy.ps1','delivery-common.ps1','start-docker.cmd','stop-docker.cmd','runtime.example.json','build-docker.ps1','build-docker.cmd','prepare.cmd'])await cp(path.join(root,'deploy/docker',name),path.join(output,name));
-    for(const name of ['preview.ps1','preview.cmd','stop-preview.cmd','runtime-common.ps1'])await cp(path.join(root,'deploy/windows',name),path.join(output,name));
+    for(const name of ['preview.ps1','preview.cmd','stop-preview.cmd','runtime-common.ps1','deployment-log.ps1'])await cp(path.join(root,'deploy/windows',name),path.join(output,name));
     await cp(path.join(root,'docs/deployment.md'),path.join(output,'README.md'));
     const requirements=Object.values(releases).filter(release=>release.manifest.type==='service').map(release=>path.join(release.payload,'requirements.txt'));
     if(!withoutRuntime)await collectRuntime(path.join(output,'runtime'),{python,requirements,root});

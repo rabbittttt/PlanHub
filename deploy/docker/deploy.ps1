@@ -9,9 +9,11 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'delivery-common.ps1')
 $package=(Get-Item -LiteralPath $PSScriptRoot).FullName
+if($Action -in @('Prepare','Start','Stop')){Write-Host '正在校验发布包清单和程序文件…'}
 $manifest=Read-Delivery $package
 if($Action -eq 'Validate'){return $manifest}
 $runtime=Get-DeliveryRuntime $package $RuntimeDirectory
+if($Action -in @('Prepare','Start','Stop')){Write-Host ('发布包校验通过，正在核对运行目录：'+$runtime)}
 function New-Secret {
     $bytes=New-Object byte[] 32;$rng=[Security.Cryptography.RandomNumberGenerator]::Create()
     try{$rng.GetBytes($bytes)}finally{$rng.Dispose()}
@@ -38,7 +40,7 @@ try {
         $config.proxySecret=New-Secret;$config.sopSecret=New-Secret;$config.vehicleSecret=New-Secret
         Write-DeliveryJson $configFile $config
     }
-    $config=Get-Content -LiteralPath $configFile -Raw -Encoding UTF8|ConvertFrom-Json
+    $config=ConvertFrom-DeliveryJson (Get-Content -LiteralPath $configFile -Raw -Encoding UTF8) $configFile
     if($null -ne $config.PSObject.Properties['preview']){throw 'Preview snapshots cannot be used for formal deployment.'}
     foreach($name in @('sharedDirectory','quicklookSourceBase')){$null=Private-Path $config.$name}
     $databaseDirectory=if($null -ne $config.PSObject.Properties['databaseDirectory']){[string]$config.databaseDirectory}else{'data'}
@@ -49,7 +51,7 @@ try {
             [void][IO.Directory]::CreateDirectory((Private-Path $dir))
         }
         if($rulesPath){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $rulesPath))}
-        $bindings=Get-Content -LiteralPath (Join-Path $package 'bindings.json') -Raw -Encoding UTF8|ConvertFrom-Json
+        $bindings=ConvertFrom-DeliveryJson (Get-Content -LiteralPath (Join-Path $package 'bindings.json') -Raw -Encoding UTF8) 'bindings.json'
         foreach($id in $manifest.applications){
             $binding=$bindings.PSObject.Properties[$id].Value
             if($binding.type -ne 'service'){continue}
@@ -77,13 +79,14 @@ try {
     }
     if($config.port -isnot [int] -or $config.port -lt 1 -or $config.port -gt 65535){throw 'Invalid public port.'}
     $listen=$null;if(-not [Net.IPAddress]::TryParse($config.listenAddress,[ref]$listen)){throw 'listenAddress must be an IP address.'}
+    if($Action -in @('Start','Stop')){Write-Host '正在检查 Docker 引擎、Compose 配置和已有容器归属…'}
     Assert-DeliveryDocker
     $env:PLANHUB_RUNTIME=$runtime.Replace('\','/');$env:PLANHUB_PORT=[string]$config.port;$env:PLANHUB_BIND=[string]$config.listenAddress
     $compose=@('compose','--project-name','planhub','--file',(Join-Path $package 'compose.json'))
     Invoke-DeliveryDocker -Arguments ($compose+@('config','--quiet'))
     $existingIds=Invoke-DeliveryDocker -Arguments @('ps','-aq','--filter','label=com.docker.compose.project=planhub') -Capture
     foreach($existingId in @($existingIds -split "\n"|Where-Object {$_})){
-        $existing=@((Invoke-DeliveryDocker -Arguments @('inspect',$existingId) -Capture)|ConvertFrom-Json)[0]
+        $existing=@(ConvertFrom-DeliveryJson (Invoke-DeliveryDocker -Arguments @('inspect',$existingId) -Capture) 'docker inspect')[0]
         if($null -eq $existing.Config.Labels.PSObject.Properties['planhub.runtime'] -or $existing.Config.Labels.'planhub.runtime' -cne $env:PLANHUB_RUNTIME){throw 'Compose project contains containers owned by another runtime.'}
     }
     $stateFile=Join-Path $runtime 'deployment-state.json';Assert-DeliveryNoLink $stateFile
@@ -91,6 +94,7 @@ try {
     if($Action -eq 'Status'){Invoke-DeliveryDocker -Arguments ($compose+@('ps','-a'));return}
     if($Action -eq 'Logs'){Invoke-DeliveryDocker -Arguments ($compose+@('logs','--tail','100')+$selected);return}
     if($Action -eq 'Stop'){
+        Write-Host ('正在停止服务：'+($selected -join ', '))
         Invoke-DeliveryDocker -Arguments ($compose+@('stop')+$selected)
         if($wholeStack){
             Invoke-DeliveryDocker -Arguments ($compose+@('stop','network'))
@@ -105,6 +109,7 @@ try {
         return
     }
     $deliveryHash=(Get-FileHash -LiteralPath (Join-Path $package 'delivery.json')).Hash.ToLowerInvariant()
+    Write-Host '正在核对本次交付的构建记录和本机镜像…'
     $buildFile=Join-Path $runtime ('docker-images/'+$deliveryHash+'.json');Assert-DeliveryNoLink $buildFile
     if(-not(Test-Path -LiteralPath $buildFile -PathType Leaf)){throw 'The deployment colleague must run build-docker.cmd successfully before start-docker.cmd.'}
     $build=Get-Content -LiteralPath $buildFile -Raw -Encoding UTF8|ConvertFrom-Json
@@ -112,7 +117,7 @@ try {
     foreach($entry in $manifest.images.PSObject.Properties){
         $image=$entry.Value;$built=$build.images.PSObject.Properties[$entry.Name]
         if($null -eq $built -or $built.Value.tag -cne $image.tag -or $built.Value.fingerprint -cne $image.fingerprint){throw 'Docker build record has different image content.'}
-        $actual=@((Invoke-DeliveryDocker -Arguments @('image','inspect',$image.tag) -Capture)|ConvertFrom-Json)[0]
+        $actual=@(ConvertFrom-DeliveryJson (Invoke-DeliveryDocker -Arguments @('image','inspect',$image.tag) -Capture) 'docker image inspect')[0]
         if($actual.Id -cne $built.Value.id -or $actual.Config.Labels.'planhub.fingerprint' -cne $image.fingerprint -or $actual.Os -cne 'linux' -or $actual.Architecture -cne 'amd64'){throw 'Docker image differs from the successful build. Run build-docker.cmd again.'}
     }
     $configHash=(Get-FileHash -LiteralPath $configFile).Hash
@@ -122,15 +127,17 @@ try {
         if($state.configHash -cne $configHash -or $state.contractHash -cne $manifest.contractHash){throw 'Runtime configuration or startup contracts changed. Use a complete package.'}
         $networkId=Invoke-DeliveryDocker -Arguments @('ps','-aq','--filter','label=com.docker.compose.project=planhub','--filter','label=com.docker.compose.service=network') -Capture
         if(-not $networkId){throw 'The shared network service is not running. Use a complete package.'}
-        $network=@((Invoke-DeliveryDocker -Arguments @('inspect',$networkId) -Capture)|ConvertFrom-Json)[0]
+        $network=@(ConvertFrom-DeliveryJson (Invoke-DeliveryDocker -Arguments @('inspect',$networkId) -Capture) 'docker inspect')[0]
         if(-not $network.State.Running -or $network.Image -cne $build.images.network.id){throw 'Network runtime changed or is stopped. Use a complete package.'}
     }
     if($wholeStack -and $null -ne $state -and @($state.applications|Where-Object {$_ -notin $manifest.applications}).Count){throw 'Removing an installed application requires an explicit retirement procedure.'}
     # Image, ownership and configuration checks finish before any service is stopped.
     # This conservative marker survives an interrupted first startup, before a success record exists.
     Write-DeliveryJson $activeFile ([ordered]@{schemaVersion=1;mayBeRunning=$true;updatedAt=[DateTime]::UtcNow.ToString('o')})
+    Write-Host ('启动前检查通过，正在停止已有服务：'+($selected -join ', '))
     Invoke-DeliveryDocker -Arguments ($compose+@('stop')+$selected)
     try{
+        Write-Host '正在切换容器并等待 Compose 健康检查…'
         if($wholeStack){
             Invoke-DeliveryDocker -Arguments ($compose+@('stop','network'))
             Invoke-DeliveryDocker -Arguments ($compose+@('up','-d','--wait','--wait-timeout','180'))

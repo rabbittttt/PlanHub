@@ -1,6 +1,6 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0preview.ps1" -Action Stop %*
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0deployment-log.ps1" stop-preview %*
 set "result=%errorlevel%"
 if not "%result%"=="0" (pause)
 endlocal & exit /b %result%

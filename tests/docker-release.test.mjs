@@ -47,7 +47,11 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   await buildDelivery([portal,leads,boutique],destination,{complete:true,profilePath,collectRuntime:fakeRuntime});
   assert.equal(await hashFile(path.join(leads,'app-release.json')),before);
   const names=await readdir(destination);assert.ok(names.every(name=>/^[\x20-\x7e]+$/.test(name)));assert.ok(!names.includes('images.tar'));
-  for(const name of ['prepare.cmd','preview.cmd','stop-preview.cmd','build-docker.cmd','start-docker.cmd','stop-docker.cmd','runtime','releases','launcher','docker'])assert.ok(names.includes(name));
+  for(const name of ['prepare.cmd','preview.cmd','stop-preview.cmd','build-docker.cmd','start-docker.cmd','stop-docker.cmd']){
+    assert.ok(names.includes(name));
+    assert.match(await readFile(path.join(destination,name),'utf8'),/deployment-log\.ps1/i,name);
+  }
+  for(const name of ['deployment-log.ps1','runtime','releases','launcher','docker'])assert.ok(names.includes(name));
   assert.ok(!(await readdir(path.join(destination,'launcher'))).includes('migrate-storage.py'));
   assert.ok(!names.includes('start.cmd')&&!names.includes('stop.cmd'));
   const {manifest,releases,bindings}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
@@ -228,7 +232,13 @@ test('prepare.cmd initializes the current layout and preserves application data 
     assert.equal(result.status,0,result.stderr||result.stdout);
   }
   prepare();
-  for(const dir of ['config','database/vehicle-config','shared/原始销量','logs'])assert.deepEqual(await readdir(path.join(runtime,dir)),[]);
+  for(const dir of ['config','database/vehicle-config','shared/原始销量'])assert.deepEqual(await readdir(path.join(runtime,dir)),[]);
+  const logDirectory=path.join(runtime,'logs','deployment');
+  const firstLogs=await readdir(logDirectory);
+  assert.equal(firstLogs.length,1);
+  const firstLog=await readFile(path.join(logDirectory,firstLogs[0]),'utf8');
+  assert.match(firstLog,/prepare/i);
+  assert.match(firstLog,/exitCode=0/i);
   const configFile=path.join(runtime,'config.json'),original=await readFile(configFile,'utf8');
   const settings=JSON.parse(original);
   for(const pathApi of [path.posix,path.win32]){
@@ -238,8 +248,40 @@ test('prepare.cmd initializes the current layout and preserves application data 
   }
   const marker=path.join(runtime,'database',id,'current.json');await writeFile(marker,'saved');
   prepare();
+  assert.equal((await readdir(logDirectory)).length,2);
+  assert.equal(await readFile(path.join(logDirectory,firstLogs[0]),'utf8'),firstLog);
+  for(const secret of [settings.proxySecret,settings.sopSecret,settings.vehicleSecret])assert.ok(!firstLog.includes(secret));
   assert.equal(await readFile(configFile,'utf8'),original);
   assert.equal(await readFile(marker,'utf8'),'saved');
+});
+
+test('preview.cmd preserves the native preflight error and exit code even when runtime logs are inaccessible',{skip:process.platform!=='win32'},async t=>{
+  const base=await temporary(t),delivery=path.join(base,'测试 交付包'),runtime=path.join(base,'planhub-runtime');
+  const temp=path.join(base,'temporary'),diagnostic='旧服务切换前预检失败：EPERM native-owner.json';
+  await mkdir(delivery);await mkdir(runtime);await mkdir(temp);
+  for(const name of ['preview.cmd','deployment-log.ps1'])await cp(path.join(root,'deploy/windows',name),path.join(delivery,name));
+  // A valid PowerShell fixture calls an actual native executable and fails before any worker is launched.
+  await writeFile(path.join(delivery,'preview.ps1'),`\ufeffparam([string]$Action,[switch]$OpenBrowser,[string]$UpdateMode)
+if ($Action -ne 'Start' -or !$OpenBrowser -or $UpdateMode -ne 'private-argument-value') {exit 43}
+Write-Host '正在检查测试发布包'
+& node.exe (Join-Path $PSScriptRoot 'fixture.mjs')
+exit $LASTEXITCODE
+`,'utf8');
+  await writeFile(path.join(delivery,'fixture.mjs'),`console.log('native stdout marker');console.log('proxySecret=private-secret-value');console.error('${diagnostic}');process.exitCode=17;`);
+  // Use a file in place of the logs directory so the fallback also works in an administrator session.
+  await writeFile(path.join(runtime,'logs'),'preserve this file');
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!['PSMODULEPATH','TMP','TEMP'].includes(key.toUpperCase())));
+  const result=spawnSync('cmd.exe',['/d','/c','preview.cmd -UpdateMode private-argument-value'],{
+    cwd:delivery,env:{...env,TEMP:temp,TMP:temp,PRIVATE_LOG_TEST_TOKEN:'private-environment-value'},
+    encoding:'utf8',input:'x\r\n',windowsHide:true,timeout:30000,
+  });
+  assert.equal(result.status,17,result.error?.message||result.stderr||result.stdout);
+  const fallback=path.join(temp,'planhub-deployment-logs'),names=await readdir(fallback);
+  assert.equal(names.length,1);
+  const log=await readFile(path.join(fallback,names[0]),'utf8');
+  for(const value of ['正在检查测试发布包','native stdout marker',diagnostic,'exitCode=17'])assert.ok(log.includes(value),`Missing ${value} in ${names[0]}`);
+  assert.doesNotMatch(log,/private-(argument|environment|secret)-value/);
+  assert.equal(await readFile(path.join(runtime,'logs'),'utf8'),'preserve this file');
 });
 
 test('prepare creates the vehicle catalog inside the configured shared root without a duplicate private directory',{skip:process.platform!=='win32'},async t=>{
