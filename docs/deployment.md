@@ -48,7 +48,10 @@ planhub/
    ├─ config/shared_config.py   首次放入的业务规则文件
    ├─ shared/                   部门共享 Excel 及业务子目录
    ├─ database/                 各应用保存的记录，按应用分目录
-   └─ logs/                     prepare.cmd 创建目录，服务运行后写入日志
+   └─ logs/
+      ├─ deployment/            每次双击部署或预览命令的操作日志
+      ├─ launcher/              Windows 预览后台启动器的输出
+      └─ <应用ID>/              各应用的运行日志
 ```
 
 Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docker 为门户和每个已启用的子应用分别启动容器，将同一个目录挂载为容器内的 `/runtime`。两种方式共用业务数据，切换前先停止当前服务。
@@ -67,6 +70,14 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
 3. 双击版本文件夹中的 **`preview.cmd`**。浏览器会打开 **`http://127.0.0.1:4173/`**。本机试运行优先使用各子应用的默认端口，遇到冲突会自动选空闲端口，门户入口固定为 4173。从门户打开各网页，核对能否看到 B 上的实际数据。试运行中的保存和上传会写入这份 `planhub-runtime/`。
 4. 验证完成后双击 **`stop-preview.cmd`**。确认停止成功后，将 B 上的版本文件夹和旁边的 `planhub-runtime/` 一起留给部署同事。
+
+### B 上操作失败，窗口已关闭，去哪里找日志？
+
+1. 在 B 打开 `planhub-runtime/logs/deployment/`，按修改时间从新到旧排列。找对应命令的文件，例如 `时间戳-preview-编号.log` 或 `时间戳-start-docker-编号.log`。`prepare.cmd`、`stop-preview.cmd`、`build-docker.cmd` 和 `stop-docker.cmd` 也分别记录。每次运行生成一个新文件，窗口显示实际保存路径。如果使用自定义运行目录，到它的 `logs/deployment/` 查看。如果运行目录还未准备好或无法写入，在资源管理器地址栏输入 `%TEMP%\planhub-deployment-logs`，用执行命令的 Windows 账户查看。
+2. 在记事本中从末尾往上看，找到最后完成的步骤和第一条具体错误。预览切换时，注意区分“已发停止请求”和“已确认旧服务退出”。提交排查时附上这段和日志文件名，就能定位操作时间、版本及失败阶段。窗口仍在运行时也可打开同一文件查看进度。
+3. 如果操作日志指出某个应用启动失败，再去 `planhub-runtime/logs/<应用ID>/stderr.log` 核对同一时刻的后台错误。预览启动器的补充输出在 `planhub-runtime/logs/launcher/`。
+
+此功能随新版发布包交付。旧包已经关闭的窗口无法补录。
 
 ## 第四步 由同事在 B 启动 Docker 正式服务
 

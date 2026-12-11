@@ -7,6 +7,11 @@ function Assert-DeliveryNoLink([string]$Path){
     }
 }
 function Write-DeliveryJson($Path,$Value){[IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 50)+"`n",(New-Object Text.UTF8Encoding($false)))}
+function ConvertFrom-DeliveryJson([string]$Text,[string]$Description){
+    # A PowerShell 5.1 parse exception can echo the input (including secrets).
+    try{return ConvertFrom-Json -InputObject $Text -ErrorAction Stop}
+    catch{throw "Invalid JSON: $Description"}
+}
 function Read-Delivery([string]$Package){
     Assert-DeliveryNoLink $Package
     $file=Join-Path $Package 'delivery.json';Assert-DeliveryNoLink $file

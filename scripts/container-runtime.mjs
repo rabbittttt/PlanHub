@@ -10,7 +10,11 @@ import {createServer} from './dev-server.mjs';
 import {readRelease} from './release-validation.mjs';
 import {validatePreviewConfig,startLocalPreviewPortal} from './local-preview-gateway.mjs';
 
-export const readJson=async file=>JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
+export async function readJson(file){
+  const contents=await readFile(file,'utf8');
+  try{return JSON.parse(contents.replace(/^\uFEFF/,''));}
+  catch{throw new Error('Invalid JSON in '+file);}
+}
 export function validateRuntime(config,{allowLegacyPreview=false}={}){
   const origin=new URL(config.publicOrigin);
   if(config.schemaVersion!==1||!['http:','https:'].includes(origin.protocol)||origin.origin!==config.publicOrigin||origin.hostname.endsWith('.invalid'))throw new Error('Set publicOrigin to the company gateway origin, without a path or trailing slash.');
@@ -37,7 +41,7 @@ export function trustedActor(request,config){
   const raw=request.headers['x-planhub-key'],user=request.headers['x-planhub-user'];
   const supplied=Buffer.from(typeof raw==='string'?raw:''),expected=Buffer.from(config.proxySecret);
   if(supplied.length!==expected.length||!crypto.timingSafeEqual(supplied,expected))return null;
-  if(typeof user!=='string'||!/^([A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(user)||user.length>100)return null;
+  if(typeof user!=='string'||!/^([A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(user)||user.length>100)return null;
   if(request.headers.host!==new URL(config.publicOrigin).host)return null;
   const names=request.rawHeaders?.filter((_,i)=>i%2===0).map(v=>v.toLowerCase())??[];
   if(['x-planhub-key','x-planhub-user','host'].some(name=>names.filter(n=>n===name).length>1))return null;

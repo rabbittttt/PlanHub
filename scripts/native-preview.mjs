@@ -49,7 +49,9 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   const direct=runtimeRoot===path.join(path.dirname(packageRoot),'planhub-runtime');
   if(!direct&&(path.dirname(runtimeRoot)!==previewRoot||!/^snapshot-[a-f0-9]{32}$/.test(path.basename(runtimeRoot))))throw new Error('Use the snapshot created by preview.cmd or its sibling planhub-runtime.');
   if(inside(packageRoot,runtimeRoot)||inside(runtimeRoot,packageRoot))throw new Error('Preview data must be outside the program package.');
+  console.log('正在核对交付清单和文件校验值：'+packageRoot);
   const delivery=await validateDelivery(packageRoot,{requireComplete:true});
+  console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
   const config=validateRuntime(directConfig??await readJson(configFile));
@@ -63,7 +65,9 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
       try{if((await readJson(path.join(runtimeRoot,name)))[field]!==false)throw new Error('Stop Docker services before direct local startup.');}catch(error){if(error.code!=='ENOENT')throw error;}
     }
   }else if(inside(runtimeRoot,path.resolve(config.preview.sourceDirectory))||inside(path.resolve(config.preview.sourceDirectory),runtimeRoot))throw new Error('Source data and preview snapshot must be separate.');
+  console.log(delivery.manifest.runtimeMode==='reuse'?'正在核对同层完整包及其环境是否满足新版应用依赖。':'正在核对包内 Windows 运行环境。');
   const windowsRuntime=await resolveWindowsRuntime(delivery);
+  console.log('本次选用的 Windows 运行环境：'+windowsRuntime.directory);
   const python=windowsRuntime.python;
   if(Object.values(delivery.releases).some(release=>release.manifest.type==='service'))await access(python);
   const bindings={};
@@ -198,6 +202,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     for(const [id,binding] of Object.entries(allocation.bindings)){
       if(id==='planhub')continue;
       const release=plan.releases[id];
+      console.log('正在启动 '+id+'，本机端口 '+binding.port+'。');
       if(binding.type==='static'){
         const listener=createServer({root:plan.runtimeRoot,portalRoot:release.payload,applications:{}});
         staticServers.push(listener);await allocation.reservations.get(id).release();await listen(listener,binding.port);portRecord.processes[id]=process.pid;continue;
@@ -232,7 +237,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
         await delay(250);
       }
       if(!ready||failed)throw new Error(id+' did not start. See '+logDirectory);
-      console.log(id+' ready (loopback port '+binding.port+').');
+      console.log(id+' ready (loopback port '+binding.port+', PID '+child.pid+', '+(Date.now()-started)+' ms).');
     }
     await saveRuntimeJson(portFile,portRecord);
     const portal=createContainerPortal(plan.releases.planhub.payload,allocation.bindings,plan.config,{root:plan.runtimeRoot,runtime});
@@ -255,6 +260,7 @@ export async function startNativePreview(packageRoot,runtimeRoot,{settleMs=3000,
 async function launchPreparedPreview(plan,{settleMs=3000,timeoutMs=600000}={}){
   await freePreviewPort(plan.port);
   const logDirectory=path.join(plan.runtimeRoot,'logs','launcher');
+  console.log('正在启动新版后台。各应用的启动进度和错误见：'+logDirectory);
   await noPreviewLinks(logDirectory);
   for(const name of ['stdout.log','stderr.log'])await noPreviewLinks(path.join(logDirectory,name));
   const child=spawnService(plan.manifest.runtimeMode==='reuse'?plan.node:process.execPath,
@@ -320,6 +326,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     preview:{schemaVersion:1,mode:'direct',user,sourceDirectory:runtimeRoot,sourceConfigHash,createdAt:new Date().toISOString()}};
   console.log('切换前正在校验发布包、Windows 运行环境和数据路径，当前服务可继续使用。');
   const plan=await loadNativePlan(packageRoot,runtimeRoot,{directConfig:config});
+  console.log('正在核对共享输入目录及各动态应用的启动参数。');
   if(!(await lstat(path.join(runtimeRoot,config.sharedDirectory))).isDirectory())throw new Error('Prepare the shared data directory first.');
   if(plan.bindings.sop&&!(await lstat(path.join(runtimeRoot,config.sopSharedConfig))).isFile())throw new Error('Provide shared_config.py before starting SOP.');
   const requirements=[];
@@ -331,6 +338,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     requirements.push(path.join(release.payload,'requirements.txt'));
   }
   if(requirements.length&&plan.manifest.runtimeMode!=='reuse'){
+    console.log('正在核对 '+requirements.length+' 个动态应用的 Python 依赖。');
     await probeWindowsRuntime({directory:plan.runtimeDirectory,node:plan.node,python:plan.python},requirements);
   }
   if(sourceConfigHash!==(await hashFile(sourceFile)).toUpperCase())throw new Error('Runtime configuration changed during validation. Run preview.cmd again.');
@@ -339,6 +347,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   let switchedAt;
   const reused=running?.configId===plan.configId;
   if(reused){
+    console.log('已识别同配置的运行实例（PID '+running.pid+'），正在核对端口归属和各应用的健康状态。');
     if(!await existing(plan))throw new Error('Preview stopped during verification. Run preview.cmd again.');
   }else{
     if(running){
@@ -348,6 +357,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
       switchedAt=Date.now();
       await stopNativePreview(runtimeRoot);
     }else{
+      console.log('门户端口未返回可识别的健康响应。正在核对端口及遗留进程记录。');
       await freePreviewPort(PORT);
       const owner=await readOptionalJson(path.join(runtimeRoot,'native-owner.json'));
       const ports=await readOptionalJson(path.join(runtimeRoot,'native-ports.json'));
@@ -357,6 +367,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     await saveRuntimeJson(configFile,config);
     await launchPreparedPreview(plan,launchOptions);
   }
+  console.log('正在核对门户运行身份及本次试运行版本。');
   const current=await probePortal(PORT);
   if(!current||current.configId!==plan.configId||current.workspaceId!==workspace)throw new Error('The new preview identity could not be confirmed.');
   const receipt={schemaVersion:1,mayBeRunning:true,packageDirectory:packageRoot,versions:plan.manifest.versions,configId:current.configId,instanceId:current.instanceId,confirmedAt:new Date().toISOString()};
@@ -380,16 +391,23 @@ export async function stopNativePreview(runtimeRoot){
   const port=config.port,identity=await probePortal(port);
   const ports=await readOptionalJson(path.join(runtimeRoot,'native-ports.json'));
   if(!identity){
+    console.log('门户端口 '+port+' 未返回可识别的健康响应，正在检查试运行记录中的进程。');
     try{const owner=await readJson(path.join(runtimeRoot,'native-owner.json'));try{process.kill(owner.pid,0);throw new Error('Preview is still starting or has not finished stopping. Retry shortly.');}catch(error){if(error.code!=='ESRCH')throw error;}}catch(error){if(error.code!=='ENOENT')throw error;}
     if(hasLiveChildren(ports))throw new Error('Preview child processes are still running. No unrelated or unverified PID will be stopped.');
     console.log('No native preview is running.');return;
   }
-  await stopPortal(runtimeRoot,port);
+  console.log('已识别门户 PID '+identity.pid+'，正在核对停止授权并请求停止。');
+  await stopPortal(runtimeRoot,port,console.log);
+  const ownerFile=path.join(runtimeRoot,'native-owner.json');
+  console.log('正在等待旧门户及其子进程退出，并核对运行记录是否已释放：'+ownerFile);
   // Allow a request accepted before shutdown to finish. A timeout leaves the
   // runtime claimed, so another worker cannot start on top of it.
   for(let attempt=0;attempt<1350;attempt++){
-    try{await access(path.join(runtimeRoot,'native-owner.json'));}catch(error){
-      if(error.code!=='ENOENT')throw error;
+    try{await access(ownerFile);}catch(error){
+      if(error.code!=='ENOENT'){
+        console.error('旧门户已接受停止请求，但无法确认运行记录已释放。请核对当前 Windows 账户对该记录的访问权限，以及旧进程是否仍在退出。');
+        throw error;
+      }
       let exited=identity.pid===process.pid;
       if(!exited){try{process.kill(identity.pid,0);}catch(error){if(error.code==='ESRCH')exited=true;else throw error;}}
       if(exited&&!hasLiveChildren(ports)){console.log('Local preview and its child services stopped. Data retained.');return;}
