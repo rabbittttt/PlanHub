@@ -89,6 +89,23 @@ class PortableRuntimeTest(unittest.TestCase):
             copied = {file.relative_to(output / "Lib" / "site-packages").as_posix() for file in output.rglob("*") if file.is_file()}
             self.assertEqual(copied, {"example/__init__.py", "example/resources/schema.json", "example-1.0.dist-info/LICENSE", "example-1.0.dist-info/METADATA"})
 
+    def test_sklearn_copies_only_declared_dlls_from_private_libs_directory(self):
+        with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
+            source, output = Path(directory) / "source", Path(directory) / "output"
+            libs = source / "sklearn" / ".libs"
+            libs.mkdir(parents=True)
+            output.mkdir()
+            (source / "sklearn" / "__init__.py").touch()
+            (libs / "vcomp140.dll").write_bytes(b"wheel DLL fixture")
+            (libs / "unlisted.dll").touch()
+            (libs / "private.txt").touch()
+            records = ["sklearn/__init__.py", "sklearn/.libs/vcomp140.dll", "sklearn/.libs/private.txt"]
+            distribution = Distribution(source, "scikit-learn", files=records)
+            runtime.copy_distributions({"scikit-learn": distribution}, output, {})
+            packaged = output / "Lib" / "site-packages" / "sklearn" / ".libs"
+            self.assertEqual((packaged / "vcomp140.dll").read_bytes(), b"wheel DLL fixture")
+            self.assertEqual({file.name for file in packaged.iterdir()}, {"vcomp140.dll"})
+
     def test_dependency_rejects_path_injection_and_records_outside_site_packages(self):
         with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
             root = Path(directory)

@@ -5,12 +5,12 @@ import {createReadStream} from 'node:fs';
 import {readFile,readdir,lstat} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {safeDeliveryPath} from './delivery-validation.mjs';
 
 const CHECKER=fileURLToPath(new URL('./check-windows-runtime.py',import.meta.url));
 const FULL_PACKAGE='On A, verify the configured runtimePython has the required dependencies, then select 0 to build a new complete delivery. Copy that entire folder to B and run its preview.cmd. No dependencies were installed or changed.';
 const json=async file=>JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-const safe=name=>typeof name==='string'&&!/[\\:*?"<>|\x00-\x1f]/.test(name)&&name.split('/').every(part=>part&&!part.startsWith('.')&&!/[. ]$/.test(part));
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
 
 async function noLinks(file) {
@@ -40,7 +40,7 @@ export async function verifyWindowsRuntime(packageRoot,manifest) {
   if(completeManifest(manifest)!=='included')throw new Error('The candidate does not include a Windows runtime.');
   const expected=new Map(),lower=new Set();
   for(const [name,hash] of Object.entries(manifest.files))if(name.startsWith('runtime/')) {
-    if(!safe(name)||typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||lower.has(name.toLowerCase()))throw new Error('Invalid Windows runtime checksum: '+name);
+    if(!safeDeliveryPath(name)||typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||lower.has(name.toLowerCase()))throw new Error('Invalid Windows runtime checksum: '+name);
     expected.set(name,hash);lower.add(name.toLowerCase());
   }
   if(!expected.has('runtime/node/node.exe'))throw new Error('The candidate has no bundled Node.js.');
@@ -50,7 +50,7 @@ export async function verifyWindowsRuntime(packageRoot,manifest) {
     for(const entry of await readdir(directory,{withFileTypes:true})) {
       const file=path.join(directory,entry.name),name=path.relative(packageRoot,file).split(path.sep).join('/');
       await noLinks(file);
-      if(!safe(name))throw new Error('Invalid Windows runtime path: '+name);
+      if(!safeDeliveryPath(name,entry.isDirectory()))throw new Error('Invalid Windows runtime path: '+name);
       if(entry.isDirectory())await visit(file);
       else if(entry.isFile())actual.push(name);
       else throw new Error('Non-file Windows runtime entry: '+name);

@@ -334,9 +334,19 @@ def copy_distributions(distributions, output: Path, copied: dict[str, Path]) -> 
                     raise RuntimePackageError(f"Unsupported external dependency data: {name}: {relative}")
                 relative = PurePosixPath(installed_relative.as_posix())
                 target_root = output
-            if excluded(relative):
+            # scikit-learn's Windows wheel loads its bundled OpenMP runtime
+            # from this exact directory. Apply the usual filename checks to
+            # each DLL declared in its installation manifest.
+            checked_path = relative
+            if (
+                name == "scikit-learn"
+                and relative.parent == PurePosixPath("sklearn/.libs")
+                and relative.suffix.lower() == ".dll"
+            ):
+                checked_path = PurePosixPath(relative.name)
+            if excluded(checked_path):
                 continue
-            if not safe_relative(relative):
+            if not safe_relative(checked_path):
                 raise RuntimePackageError(f"Nonportable dependency filename: {name}: {relative}")
             if target_root == site_packages:
                 source = source_root / Path(relative)

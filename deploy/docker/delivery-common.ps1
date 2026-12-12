@@ -23,9 +23,10 @@ function Read-Delivery([string]$Package){
     $ids=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach($id in $manifest.applications){if($id -cnotmatch '^[a-z][a-z0-9-]{0,39}$' -or $id -eq 'network' -or -not $ids.Add($id)){throw 'Invalid application ID.'}}
     $expected=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $sklearnDll='^runtime/python/Lib/site-packages/sklearn/\.libs/(?!(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])\.)(?!\.)[^/]+\.(?i:dll)\z'
     foreach($entry in $manifest.files.PSObject.Properties){
         $name=$entry.Name
-        if($name -ne '.dockerignore' -and ($name -match '[\\:*?"<>|\x00-\x1f]' -or $name.StartsWith('/') -or @($name.Split('/')|Where-Object {-not $_ -or $_.StartsWith('.') -or $_ -match '[. ]$'}).Count)){throw 'Invalid delivery checksum path.'}
+        if($name -match '[\\:*?"<>|\x00-\x1f]' -or ($name -cne '.dockerignore' -and $name -cnotmatch $sklearnDll -and @($name.Split('/')|Where-Object {-not $_ -or $_.StartsWith('.') -or $_ -match '[. ]$'}).Count)){throw 'Invalid delivery checksum path.'}
         if($name -eq 'delivery.json' -or -not $expected.Add($name) -or $entry.Value -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid delivery checksums.'}
         $target=Join-Path $Package $name;Assert-DeliveryNoLink $target
         if((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.Value){throw ('Delivery file is damaged: '+$name)}
@@ -35,7 +36,11 @@ function Read-Delivery([string]$Package){
     while($pending.Count){
         foreach($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force){
             if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Linked delivery entries are not allowed.'}
-            if($entry.PSIsContainer){$pending.Push($entry.FullName)}else{$name=$entry.FullName.Substring($Package.Length+1).Replace('\','/');if($name -ne 'delivery.json'){$actual.Add($name)}}
+            $name=$entry.FullName.Substring($Package.Length+1).Replace('\','/')
+            if($entry.PSIsContainer){
+                if($name -match '(^|/)\.' -and $name -cne 'runtime/python/Lib/site-packages/sklearn/.libs'){throw ('Invalid delivery directory: '+$name)}
+                $pending.Push($entry.FullName)
+            }elseif($name -ne 'delivery.json'){$actual.Add($name)}
         }
     }
     if($actual.Count -ne $expected.Count -or @($actual|Where-Object {-not $expected.Contains($_)}).Count){throw 'Delivery contains missing or undeclared files.'}

@@ -36,7 +36,12 @@ function dashboardRelease(base,id,page){
 }
 async function fakeRuntime(output,{requirements}){
   await mkdir(path.join(output,'node'),{recursive:true});await writeFile(path.join(output,'node/node.exe'),'fixture Node, never executed');
-  if(requirements.length){await mkdir(path.join(output,'python'));await writeFile(path.join(output,'python/python.exe'),'fixture Python, never executed');}
+  if(requirements.length){
+    const libraries=path.join(output,'python/Lib/site-packages/sklearn/.libs');
+    await mkdir(libraries,{recursive:true});
+    await writeFile(path.join(libraries,'vcomp140.dll'),'fixture wheel DLL');
+    await writeFile(path.join(output,'python/python.exe'),'fixture Python, never executed');
+  }
 }
 test('delivery packages unchanged releases, Windows runtime and Linux materials without Docker',async t=>{
   const base=await temporary(t);
@@ -64,6 +69,7 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   assert.equal(await hashFile(path.join(destination,'releases/leads/app-release.json')),before);
   assert.equal(await readFile(path.join(destination,'releases/boutique/payload/index.html'),'utf8'),'boutique fixture');
   assert.ok(manifest.files['runtime/python/python.exe']);
+  assert.equal(manifest.files['runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll'],sha('fixture wheel DLL'));
   for(const id of ['leads','boutique']){
     const release=releases[id];
     const spec=containerSpec(id,bindings[id],config,{payload:release.payload});

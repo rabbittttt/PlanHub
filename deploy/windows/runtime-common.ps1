@@ -23,8 +23,12 @@ function Get-PreviewRuntimeFiles([string]$Root,[string]$Directory) {
     Assert-PreviewRuntimeNoLink $Directory
     foreach($entry in Get-ChildItem -LiteralPath $Directory -Force){
         Assert-PreviewRuntimeNoLink $entry.FullName
-        if($entry.PSIsContainer){Get-PreviewRuntimeFiles -Root $Root -Directory $entry.FullName}
-        elseif($entry -is [IO.FileInfo]){$entry.FullName.Substring($Root.Length+1).Replace('\','/')}
+        $name=$entry.FullName.Substring($Root.Length+1).Replace('\','/')
+        if($entry.PSIsContainer){
+            if($name -match '(^|/)\.' -and $name -cne 'runtime/python/Lib/site-packages/sklearn/.libs'){throw ('Invalid Windows runtime directory: '+$name)}
+            Get-PreviewRuntimeFiles -Root $Root -Directory $entry.FullName
+        }
+        elseif($entry -is [IO.FileInfo]){$name}
         else{throw ('Non-file Windows runtime entry: '+$entry.FullName)}
     }
 }
@@ -32,10 +36,11 @@ function Test-PreviewRuntime([string]$Delivery,$Manifest) {
     if((Get-PreviewRuntimeMode $Manifest) -cne 'included'){throw 'Candidate does not include a Windows runtime.'}
     $expected=New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
     $names=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $sklearnDll='^runtime/python/Lib/site-packages/sklearn/\.libs/(?!(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])\.)(?!\.)[^/]+\.(?i:dll)\z'
     foreach($property in $Manifest.files.PSObject.Properties){
         $name=$property.Name
         if(-not $name.StartsWith('runtime/',[StringComparison]::Ordinal)){continue}
-        if($name -match '[\\:*?"<>|\x00-\x1f]' -or @($name.Split('/')|Where-Object {-not $_ -or $_.StartsWith('.') -or $_ -match '[. ]$'}).Count -or $property.Value -isnot [string] -or $property.Value -cnotmatch '^[a-f0-9]{64}$' -or -not $names.Add($name)){throw ('Invalid Windows runtime checksum: '+$name)}
+        if($name -match '[\\:*?"<>|\x00-\x1f]' -or ($name -cnotmatch $sklearnDll -and @($name.Split('/')|Where-Object {-not $_ -or $_.StartsWith('.') -or $_ -match '[. ]$'}).Count) -or $property.Value -isnot [string] -or $property.Value -cnotmatch '^[a-f0-9]{64}$' -or -not $names.Add($name)){throw ('Invalid Windows runtime checksum: '+$name)}
         $expected.Add($name,$property.Value)
     }
     if(-not $expected.ContainsKey('runtime/node/node.exe')){throw 'Candidate has no bundled Node.js.'}

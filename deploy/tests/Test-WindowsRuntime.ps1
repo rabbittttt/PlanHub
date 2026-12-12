@@ -13,7 +13,9 @@ function Bundle([string]$Name,[string]$Mode='included',[bool]$Complete=$true,[bo
     $directory=Join-Path $scratch $Name;[void][IO.Directory]::CreateDirectory($directory)
     $files=@{}
     if($Mode -eq 'included'){
-        foreach($file in @('runtime/node/node.exe','runtime/node/LICENSE','runtime/python/python.exe')){Put (Join-Path $directory $file) ('synthetic '+$file);$files[$file]=(Get-FileHash -LiteralPath (Join-Path $directory $file)).Hash.ToLowerInvariant()}
+        $runtimeFiles=@('runtime/node/node.exe','runtime/node/LICENSE','runtime/python/python.exe')
+        if(-not $Legacy){$runtimeFiles+='runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll'}
+        foreach($file in $runtimeFiles){Put (Join-Path $directory $file) ('synthetic '+$file);$files[$file]=(Get-FileHash -LiteralPath (Join-Path $directory $file)).Hash.ToLowerInvariant()}
     }
     $manifest=@{schemaVersion=2;platform='windows/amd64+linux/amd64';complete=$Complete;files=$files}
     if(-not $Legacy){$manifest.runtimeMode=$Mode}
@@ -30,7 +32,7 @@ try{
     $null=Bundle 'planhub-runtime'
     $null=Bundle 'planhub-preview'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $newer 'runtime/node/node.exe')) 'Reuse did not choose newest verified included sibling'
-    Put (Join-Path $newer 'runtime/node/node.exe') 'damaged'
+    Put (Join-Path $newer 'runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll') 'damaged'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $older 'runtime/node/node.exe')) 'Damaged runtime did not fall back to older verified bundle'
     Put (Join-Path $older 'runtime/undeclared.txt') 'undeclared'
     Reject {Resolve-PreviewNode -Delivery $reuse}

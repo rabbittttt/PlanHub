@@ -10,6 +10,7 @@ function Reject([scriptblock]$Action){$failed=$false;try{& $Action|Out-Null}catc
 $dockerTestState=[pscustomobject]@{checks=0;calls=(New-Object Collections.Generic.List[string]);failHealth=$false;hasNetwork=$false;foreignRuntime=$false;images=@{}}
 foreach($name in @('deploy.ps1','delivery-common.ps1','start-docker.cmd','stop-docker.cmd','runtime.example.json','prepare.cmd','build-docker.ps1','build-docker.cmd')){Copy-Item -LiteralPath (Join-Path $root ('deploy/docker/'+$name)) -Destination $package}
 Put (Join-Path $package 'runtime/node/node.exe') 'fixture - never executed'
+Put (Join-Path $package 'runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll') 'fixture - never loaded'
 Put (Join-Path $package 'README.md') 'fixture guide'
 $fixtureBindings=@{planhub=@{type='static'}}
 Save (Join-Path $package 'bindings.json') $fixtureBindings
@@ -89,7 +90,9 @@ try{
     $runtimePayload=[IO.Path]::GetFullPath((Join-Path $package 'runtime'))
     if(-not $runtimePayload.StartsWith($package+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected fixture runtime path'}
     Remove-Item -LiteralPath $runtimePayload -Recurse -Force
-    [void]$manifest.files.Remove('runtime/node/node.exe')
+    foreach($name in @($manifest.files.Keys | Where-Object { $_.StartsWith('runtime/') })){
+        $manifest.files.Remove($name)
+    }
     $manifest.runtimeMode='reuse';Save (Join-Path $package 'delivery.json') $manifest
     $dockerTestState.calls.Clear();& $entry -Action Prepare
     Check ($dockerTestState.calls.Count -eq 0) 'Program-only preparation called Docker'

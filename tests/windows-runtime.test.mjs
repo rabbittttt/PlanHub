@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import {resolveWindowsRuntime,verifyWindowsRuntime,probeWindowsRuntime} from '../scripts/windows-runtime.mjs';
+import {deliveryFiles,safeDeliveryPath} from '../scripts/delivery-validation.mjs';
 
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
 const put=async(file,value)=>{await mkdir(path.dirname(file),{recursive:true});await writeFile(file,typeof value==='string'?value:JSON.stringify(value));};
@@ -22,6 +23,25 @@ async function fixture(t) {
   }
   return {base,delivery};
 }
+
+test('delivery and runtime reuse verify bundled scikit-learn DLLs at their wheel path',async t=>{
+  const f=await fixture(t),delivery=await f.delivery('planhub-100');
+  const libraries='runtime/python/Lib/site-packages/sklearn/.libs',dll=libraries+'/vcomp140.dll';
+  await put(path.join(delivery.root,dll),'wheel dll');
+  delivery.manifest.files[dll]=sha('wheel dll');
+  await put(path.join(delivery.root,'delivery.json'),delivery.manifest);
+  assert.ok((await deliveryFiles(delivery.root)).includes(dll));
+  const update=await f.delivery('planhub-200',{mode:'reuse'});
+  assert.equal((await resolveWindowsRuntime(update,{probe:async()=>{}})).packageRoot,delivery.root);
+  await put(path.join(delivery.root,dll),'damaged');
+  await assert.rejects(verifyWindowsRuntime(delivery.root,delivery.manifest),/damaged/);
+  assert.equal(safeDeliveryPath(libraries),false);
+  assert.equal(safeDeliveryPath(dll,true),false);
+  for(const name of [libraries+'/secret.txt',libraries+'/.hidden.dll',libraries+'/CON.dll',
+    libraries+'/x/y.dll',libraries+'/../y.dll','releases/forecast/payload/sklearn/.libs/vcomp140.dll']){
+    assert.equal(safeDeliveryPath(name),false,name);
+  }
+});
 
 test('legacy included delivery resolves its own verified runtime and has a stable content fingerprint',async t=>{
   const f=await fixture(t),delivery=await f.delivery('planhub-001',{legacy:true});

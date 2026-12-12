@@ -21,6 +21,16 @@ export async function noLinks(file){
     if(path.dirname(current)===current)break;
   }
 }
+const sklearnLibraries='runtime/python/Lib/site-packages/sklearn/.libs';
+export function safeDeliveryPath(name,directory=false){
+  if(typeof name!=='string')return false;
+  if(safeName(name))return true;
+  if(name==='.dockerignore')return !directory;
+  if(name===sklearnLibraries)return directory;
+  if(directory||!name.startsWith(sklearnLibraries+'/'))return false;
+  const file=name.slice(sklearnLibraries.length+1);
+  return !file.includes('/')&&safeName(file)&&/\.dll$/i.test(file)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(file);
+}
 export async function deliveryFiles(root){
   await noLinks(root);
   const result=[];
@@ -28,8 +38,7 @@ export async function deliveryFiles(root){
     for(const entry of await readdir(directory,{withFileTypes:true})){
       const filename=path.join(directory,entry.name),name=path.relative(root,filename).split(path.sep).join('/');
       await noLinks(filename);
-      // .dockerignore is the sole deliberately hidden, public build file.
-      if(name!=='.dockerignore'&&!safeName(name))throw new Error('Invalid delivery path: '+name);
+      if(!safeDeliveryPath(name,entry.isDirectory()))throw new Error('Invalid delivery path: '+name);
       if(entry.isDirectory())await visit(filename);
       else if(entry.isFile())result.push(name);
       else throw new Error('Delivery contains a non-file: '+name);
@@ -69,7 +78,7 @@ export async function validateDelivery(packageRoot,{requireComplete=false}={}){
   if(!manifest.files||typeof manifest.files!=='object'||Array.isArray(manifest.files))throw new Error('Invalid delivery checksums');
   const names=new Set();
   for(const [name,hash] of Object.entries(manifest.files)){
-    if((name!=='.dockerignore'&&!safeName(name))||name==='delivery.json'||names.has(name.toLowerCase())||!/^[a-f0-9]{64}$/.test(hash))throw new Error('Invalid delivery checksum entry');
+    if(!safeDeliveryPath(name)||name==='delivery.json'||names.has(name.toLowerCase())||!/^[a-f0-9]{64}$/.test(hash))throw new Error('Invalid delivery checksum entry');
     names.add(name.toLowerCase());await noLinks(path.join(root,name));
     if(await hashFile(path.join(root,name))!==hash)throw new Error('Delivery file is damaged: '+name);
   }
