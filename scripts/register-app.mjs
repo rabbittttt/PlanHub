@@ -7,7 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline/promises';
 import {validateConfig} from '../portal/js/config.js';
 import {loadAppIntegrations,STATIC_MIME_TYPES} from './app-integrations.mjs';
-import {availablePort,publicationProfile,askPublication} from './registration-release.mjs';
+import {availablePort,publicationProfile,askPublication,registrationArguments} from './registration-release.mjs';
 import {readServicePorts,loadRuntimeBindings} from './service-ports.mjs';
 import {validateBindings} from './delivery-validation.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -43,17 +43,15 @@ async function validateStatic(root,app){
   const entry=await lstat(path.join(source,app.entry));
   if(!entry.isFile()||!entry.size)throw new Error('入口不存在或为空');
 }
-function registrationArguments(args,port){
-  if(!Array.isArray(args)||!args.every(value=>typeof value==='string'))throw new Error('启动参数须为 JSON 字符串数组');
-  const result=[...args];
-  for(let i=0;i<result.length;i++){
-    const separate=result[i]==='--port',inline=result[i].startsWith('--port=');
-    if(!separate&&!inline)continue;
-    const value=separate?result[i+1]:result[i].slice('--port='.length);
-    if(value!==String(port)&&value!=='{port}')throw new Error('启动参数 --port 必须使用门户端口或 {port} 占位符');
-    if(separate)result[++i]='{port}';else result[i]='--port={port}';
-  }
-  return result;
+// Match the publisher's per-application fallback without copying other defaults to disk.
+async function previousPublication(root,id,profiles){
+  const local=profiles?.applications?.[id];
+  const defaults=parse(await readOptional(path.join(root,'deploy/publish.example.json')),{});
+  const template=defaults.applications?.[id];
+  const copiedStatic=local?.kind==='static'&&Object.keys(local).every(key=>['kind','businessSourceConfirmed'].includes(key));
+  if(copiedStatic&&['release','payload'].includes(template?.kind))return template;
+  if(local&&Object.keys(local).every(key=>key==='binding'))return {...template,...local};
+  return local??template??{};
 }
 export async function planRegistration(root,input){
   root=path.resolve(root);
@@ -92,6 +90,7 @@ export async function planRegistration(root,input){
     if(typeof input.stripPrefix!=='boolean')throw new Error('动态应用必须明确 stripPrefix: true 或 false');
     if(!input.healthText&&(!Array.isArray(input.healthKeys)||!input.healthKeys.length))throw new Error('请提供稳定健康接口返回的 JSON 顶层字段');
     integration={type:'proxy',target:full?'http://127.0.0.1:{port}':`http://127.0.0.1:${port}`,stripPrefix:input.stripPrefix,rootRoutes:[],healthPath:input.healthPath||'/api/health',healthKeys:input.healthKeys??[],healthText:input.healthText??null,start:null};
+    if(input.healthText)integration.healthTextMode=input.healthTextMode??'exact';
     if(input.healthExpected!==undefined)integration.healthExpected=input.healthExpected;
     else if(full&&!input[REUSE]&&!input.healthText)integration.healthExpected={}; // Explicitly replace any older identity checks.
     if(input.start){
@@ -108,11 +107,15 @@ export async function planRegistration(root,input){
   }else local.applications[input.id]=integration;
   const values=[registry,local];
   if(full){
-    const profiles=parse(originals[3]??await readFile(path.join(root,'deploy/publish.example.json'),'utf8'));
+    const profiles=parse(originals[3],{schemaVersion:1,applications:{}});
     if(!plain(profiles.applications))throw new Error('发布配置缺少 applications');
-    const previous=profiles.applications[input.id]??{};
+    const localProfile=profiles.applications[input.id];
+    const previous=await previousPublication(root,input.id,profiles);
     const templates=parse(await readOptional(path.join(root,'deploy/docker/bindings.json')),{});
-    profiles.applications[input.id]=await publicationProfile(root,{...input,port},integration,portable,{...previous,binding:previous.binding??templates[input.id]});
+    const profile=await publicationProfile(root,{...input,port},integration,portable,{...previous,binding:previous.binding??templates[input.id]});
+    // Keeping a template build must not pin its current command to this machine.
+    const inherited=input.type==='proxy'&&input.release.keep&&!localProfile?.build&&!localProfile?.releasePath;
+    profiles.applications[input.id]=inherited?{binding:profile.binding}:profile;
     ports.applications[input.id]=port;
     values.push(ports,profiles);
   }
@@ -210,7 +213,7 @@ async function interactive(root){
         input.port=Number(await ask('门户为本应用分配的端口',String(availablePort(ports,input.id))));
         input.stripPrefix=await ask('后端接收路径是否去掉 /应用ID/ 前缀？y/n','y')==='y';
         input.healthPath=await ask('健康接口路径','/api/health');
-        if(await ask('健康响应，1 JSON / 2 固定文本','1')==='2')input.healthText=await ask('响应中必须出现的文本','ok');
+        if(await ask('健康响应，1 JSON / 2 固定文本','1')==='2')input.healthText=await ask('完整健康响应文本（忽略首尾空白）','ok');
         else{
           input.healthKeys=(await ask('健康接口 JSON 顶层字段，用英文逗号分隔','status')).split(',').map(s=>s.trim()).filter(Boolean);
           const expected=await ask('健康响应中必须匹配的键值，JSON 对象，可留空');if(expected)input.healthExpected=JSON.parse(expected);
@@ -222,10 +225,10 @@ async function interactive(root){
         input.status=await ask('原服务已完成页面/接口验收填 ready，否则保持 pending','pending');
       }
     }
-    const profiles=parse(await readOptional(path.join(root,'config.local/publish.json'))??await readFile(path.join(root,'deploy/publish.example.json'),'utf8'));
-    const previous=profiles.applications[input.id];
+    const profiles=parse(await readOptional(path.join(root,'config.local/publish.json')),{});
+    const previous=await previousPublication(root,input.id,profiles);
     const templates=parse(await readOptional(path.join(root,'deploy/docker/bindings.json')),{});
-    input.release=await askPublication(ask,input,previous,previous?.binding??templates[input.id]);
+    input.release=await askPublication(ask,input,previous,previous?.binding??templates[input.id],root);
     const plan=await planRegistration(root,input);
     console.log('\n'+plan.name+' → /'+plan.id+'/（'+plan.status+'）\n将更新 '+plan.files.map(f=>f.file).join('、'));
     if(await ask('保存接入配置？y/n','y')!=='y')return null;

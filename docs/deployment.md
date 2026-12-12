@@ -8,8 +8,16 @@
 
 1. 在 A 打开能看到 `发布应用.bat` 的门户源码目录。更新门户和所有已启用的子应用，确认 A 上的 Windows 64 位 Node.js、Python 构建环境和各应用依赖可用。声量线索和精品附件已配置为动态发布。放在同级的两个原项目应各自包含 `scripts/build_release.py`，由发布工具传入版本号和输出目录。
 
-2. 双击门户源码目录里的 **`发布应用.bat`**。A 缺少 `config.local/publish.json` 时，交互式打包会从模板创建它；已有文件则读取其中的配置。如果路径正确，留在编号菜单，继续第二步。
+2. 双击门户源码目录里的 **`发布应用.bat`**。打包默认读取 `deploy/publish.example.json`，只在 `config.local/publish.json` 中保存需要覆盖的应用配置。如果路径正确，留在编号菜单，继续第二步。
 3. 仅当路径有差异时，关闭菜单。其他静态应用可在 `config.local/apps.json` 的对应条目中指定 `root`、`entry` 和 `publicPaths`。动态应用的源码目录、构建程序和随包交付的 Python 在 `config.local/publish.json` 中设置。保存后重新双击 `发布应用.bat`。
+
+若更新代码后仍使用旧构建命令，可在 A 的工作台根目录运行以下只读命令。它会列出每个应用采用的构建来源和不同的字段名，不执行打包。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\Publish-App.ps1 -ShowProfiles
+```
+
+旧本机配置会保留。确认某项是过去复制的默认配置且无需固定版本后，先备份本机配置，再移除对应的构建覆盖，保留自定义 `binding`。
 
 ## 第二步 在 A 打完整包并复制到 B
 
@@ -106,7 +114,7 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 ### B 正在本机试运行时更新程序
 
 1. 在 A 选 **`1`**。把新版本文件夹复制到 B，和旧包、`planhub-runtime/` 并排放好。保留同层一个可用的 `0` 包供复用环境。提示环境缺失或不兼容时，在 A 选 `0` 重新打包。
-2. 在旧看板保存正在编辑的内容，等导入、导出和后台维护结束。**直接双击新包的 `preview.cmd`**，跳过 `stop-preview.cmd` 和 `prepare.cmd`。校验新包和环境期间旧服务继续工作；校验失败时仍可用旧版。
+2. 在旧看板保存正在编辑的内容，等导入、导出和后台维护结束。**直接双击新包的 `preview.cmd`**，跳过 `stop-preview.cmd` 和 `prepare.cmd`。旧服务会在预检期间继续运行。启用 SOP 时，预检还会确认车型规则库是可读的 SQLite 文件。预检失败时旧服务保持运行。若开始切换后新版启动失败，查启动日志中的上次成功版本，确认服务已停和数据兼容后再启动旧版。
 3. 窗口开始切换后，暂停查询和保存。等窗口显示新版就绪，使用自动打开的新页面。网址仍使用 `4173` 端口。若要继续用原来的标签页，先刷新整个工作台。
 
 窗口会显示从请求停止旧服务到新版就绪的实际秒数。窗口关闭后，也可以在 `planhub-runtime/native-direct.json` 查 `switchSeconds`。若旧服务已停、新服务启动失败，请按窗口提示查看 `planhub-runtime/logs/`，解决问题后再次双击新包的 `preview.cmd`。

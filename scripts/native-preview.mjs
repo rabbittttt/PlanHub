@@ -3,11 +3,12 @@ import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {access,lstat,readdir,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
+import {access,lstat,open,readdir,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {validateDelivery,hashFile} from './delivery-validation.mjs';
+import {validatePythonEntry} from './release-validation.mjs';
 import {checkSnapshotCompatibility} from './preview-compatibility.mjs';
 import {releaseSopGateway,containerSpec,checkService,createContainerPortal,validateRuntime,readJson} from './container-runtime.mjs';
 import {startLocalPreviewPortal,LOCAL_PREVIEW_PORT,LOCAL_PREVIEW_ORIGIN} from './local-preview-gateway.mjs';
@@ -153,12 +154,26 @@ async function claimRuntime(runtimeRoot){
 }
 function listen(server,port){return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
 export function portablePythonArguments(args,release){
-  const script=path.join(release.payload,release.manifest.entryPoint);
-  if(args[0]!=='-B'||typeof args[1]!=='string'||path.normalize(args[1])!==path.normalize(script))throw new Error('Native Python binding must start with -B and the declared release entry point.');
+  validatePythonEntry(args,release.manifest,release.payload);
   // The bundled interpreter uses an isolated ._pth file. Explicitly add only
   // this verified release's script directory, without inheriting A's paths.
   const bootstrap='import runpy,sys,pathlib;script=sys.argv[1];sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(script).resolve().parent));runpy.run_path(script,run_name="__main__")';
   return ['-B','-c',bootstrap,...args.slice(1)];
+}
+// Check the exact resolved file, including legacy shared roots, without creating a DB.
+export async function checkRulesDatabase(filename){
+  await noPreviewLinks(filename);
+  try{
+    if(!(await lstat(filename)).isFile())throw new Error('Expected a regular file');
+    const handle=await open(filename,'r');
+    try{
+      const header=Buffer.alloc(16);
+      const {bytesRead}=await handle.read(header,0,header.length,0);
+      if(bytesRead!==header.length||header.toString('latin1')!=='SQLite format 3\0')throw new Error('Invalid SQLite header');
+    }finally{await handle.close();}
+  }catch(error){
+    throw new Error('SOP 车型规则库不可用，请核对文件及读取权限：'+filename+' ('+(error.code??error.message)+')',{cause:error});
+  }
 }
 export async function runNativePreview(plan,{startService=spawnService,serviceTimeoutMs=90000}={}){
   if(await existing(plan))return null;
@@ -216,7 +231,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
       if(id==='sop')spec.env.SOP_NODE_PATH=path.join(nodeDirectory,'node.exe');
       await mkdir(spec.data,{recursive:true});await noPreviewLinks(spec.data);
       if(id==='sop'){
-        await noPreviewLinks(spec.vehicleRulesDb);await access(spec.vehicleRulesDb);
+        await checkRulesDatabase(spec.vehicleRulesDb);
         const gatewayFile=path.join(plan.runtimeRoot,'config/sop-local.json');await noPreviewLinks(gatewayFile);await mkdir(path.dirname(gatewayFile),{recursive:true});
         await writeFile(gatewayFile,JSON.stringify(releaseSopGateway(spec,plan.config.publicOrigin)));
       }
@@ -288,7 +303,13 @@ async function launchPreparedPreview(plan,{settleMs=3000,timeoutMs=600000}={}){
     if(child.connected)child.disconnect();child.unref();
     console.log('Local preview: '+LOCAL_PREVIEW_ORIGIN+'/');console.log('Data and logs: '+plan.runtimeRoot);
     return {reused:false,port:plan.port};
-  }catch(error){stopService(child);if(child.connected)child.disconnect();child.unref();throw new Error(error.message+' See launcher logs: '+logDirectory);}
+  }catch(error){
+    const stopped=stopService(child);
+    if(child.connected)child.disconnect();
+    await stopped;
+    child.unref();
+    throw new Error(error.message+' See launcher logs: '+logDirectory);
+  }
 }
 async function readOptionalJson(filename){
   await noPreviewLinks(filename);
@@ -333,6 +354,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     if(binding.type!=='service')continue;
     const release=plan.releases[id];
     const spec=containerSpec(id,binding,config,{runtime:runtimeRoot,payload:release.payload,python:plan.python,pathApi:path,vehicleBinding:plan.bindings['vehicle-config']});
+    if(id==='sop')await checkRulesDatabase(spec.vehicleRulesDb);
     portablePythonArguments(spec.args,release);
     requirements.push(path.join(release.payload,'requirements.txt'));
   }
@@ -343,6 +365,8 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   if(sourceConfigHash!==(await hashFile(sourceFile)).toUpperCase())throw new Error('Runtime configuration changed during validation. Run preview.cmd again.');
   const running=await probePortal(PORT),workspace=await workspaceId(runtimeRoot);
   if(running&&running.workspaceId!==workspace)throw new Error('Port belongs to a different workbench or snapshot. It was left running.');
+  const previousReceipt=await readOptionalJson(receiptFile);
+  const lastConfirmed=previousReceipt?.confirmedAt?previousReceipt:previousReceipt?.lastConfirmed;
   let switchedAt;
   const reused=running?.configId===plan.configId;
   if(reused){
@@ -362,9 +386,15 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
       const ports=await readOptionalJson(path.join(runtimeRoot,'native-ports.json'));
       if((owner&&pidIsAlive(owner.pid))||hasLiveChildren(ports))throw new Error('A previous preview is still using the runtime. Wait for it to finish stopping.');
     }
-    await saveRuntimeJson(receiptFile,{schemaVersion:1,mayBeRunning:true});
-    await saveRuntimeJson(configFile,config);
-    await launchPreparedPreview(plan,launchOptions);
+    // Keep Docker interlocked; a candidate is not a confirmed version.
+    await saveRuntimeJson(receiptFile,{schemaVersion:1,mayBeRunning:true,pendingPackage:packageRoot,lastConfirmed});
+    try{
+      await saveRuntimeJson(configFile,config);
+      await launchPreparedPreview(plan,launchOptions);
+    }catch(error){
+      if(lastConfirmed?.packageDirectory)console.error('上次成功试运行的发布包：'+lastConfirmed.packageDirectory+'。请先确认当前服务状态和数据兼容性，再决定是否重新运行旧包。');
+      throw error;
+    }
   }
   console.log('正在核对门户运行身份及本次试运行版本。');
   const current=await probePortal(PORT);
@@ -372,7 +402,6 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   const receipt={schemaVersion:1,mayBeRunning:true,packageDirectory:packageRoot,versions:plan.manifest.versions,configId:current.configId,instanceId:current.instanceId,confirmedAt:new Date().toISOString()};
   if(switchedAt)receipt.switchSeconds=Number(((Date.now()-switchedAt)/1000).toFixed(1));
   if(reused){
-    const previousReceipt=await readOptionalJson(receiptFile);
     if(previousReceipt?.instanceId===current.instanceId&&Number.isFinite(previousReceipt.switchSeconds))receipt.switchSeconds=previousReceipt.switchSeconds;
   }
   await saveRuntimeJson(receiptFile,receipt);

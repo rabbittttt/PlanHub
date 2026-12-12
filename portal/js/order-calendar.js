@@ -35,18 +35,18 @@ export function createOrderCalendar(panel, orderApp) {
   const status = find('.calendar-status'), retry = find('.calendar-retry');
   const currentMonthButton = find('[data-month-step="0"]');
   let month = new Date(today().slice(0, 7) + '-01T00:00:00Z');
-  let selected = null, manual = [], subjects = [], request;
-  let pending = 0, errors = [];
+  let selected = null, days = new Map(), request, pendingFrame;
+  let pending = 0, errors = [], accountKey, monthHasNotes = false;
 
   function closeDetails({ restoreFocus = false } = {}) {
     if (!selected) return;
     const previous = selected;
     selected = null;
-    render();
+    renderDetails();
     if (restoreFocus) body.querySelector(`[data-date="${previous}"] button`)?.focus({ preventScroll: true });
   }
 
-  function render() {
+  function indexDays(manual, subjects) {
     const days = new Map(), names = new Map(), seenStages = new Set();
     function add(entry, source, kind) {
       if (!entry || typeof entry.text !== 'string' || !entry.text.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) return;
@@ -68,6 +68,11 @@ export function createOrderCalendar(panel, orderApp) {
       if (entry) add(entry, entry.subject === '*' ? '全部范围' : names.get(entry.subject) || entry.subject, 'note');
     }
 
+    return days;
+  }
+
+  function render() {
+    monthHasNotes = false;
     const focused = body.contains(document.activeElement) ? document.activeElement.closest('td')?.dataset.date : null;
     const first = month.getTime(), next = new Date(first);
     next.setUTCMonth(next.getUTCMonth() + 1);
@@ -86,6 +91,7 @@ export function createOrderCalendar(panel, orderApp) {
         const cell = node('td'), entries = days.get(key) || [];
         cell.dataset.date = key;
         if (date < first || date >= next) cell.classList.add('adjacent-day');
+        else if (entries.length) monthHasNotes = true;
         if (offset >= 5) cell.classList.add('weekend-day');
         const tile = node(entries.length ? 'button' : 'div', undefined, 'calendar-day');
         const day = node('time', String(date.getUTCDate()));
@@ -105,7 +111,7 @@ export function createOrderCalendar(panel, orderApp) {
           tile.append(node('span', `${entries.length}条`, 'calendar-count'));
           tile.addEventListener('click', () => {
             selected = selected === key ? null : key;
-            render();
+            renderDetails();
             if (selected) detail.scrollIntoView({ block: 'nearest' });
           });
         }
@@ -116,10 +122,17 @@ export function createOrderCalendar(panel, orderApp) {
     }
     body.replaceChildren(rows);
     if (focused) body.querySelector(`[data-date="${focused}"] button`)?.focus({ preventScroll: true });
+    renderDetails();
+    renderStatus();
+  }
+
+  function renderDetails() {
+    body.querySelector('button[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
     const active = days.get(selected);
     detail.hidden = !active;
     detail.replaceChildren();
     if (active) {
+      body.querySelector(`[data-date="${selected}"] button`)?.setAttribute('aria-expanded', 'true');
       const detailHeader = node('div', undefined, 'calendar-detail-header');
       detailHeader.append(node('h3', `${selected} · ${active.length}条标注`));
       const closeButton = node('button', undefined, 'calendar-detail-close');
@@ -141,27 +154,52 @@ export function createOrderCalendar(panel, orderApp) {
       }
       detail.append(list);
     }
+  }
+
+  function renderStatus() {
     let message = '';
     if (orderApp?.status !== 'ready') message = '订单分析暂未接入，无法显示标注';
     else if (errors.length) message = errors.join('、') + '暂未加载';
     else if (pending) message = '正在读取订单标注…';
-    else if (![...days.keys()].some(key => key.startsWith(dateKey(month).slice(0, 7)))) message = '本月暂无订单标注';
+    else if (!monthHasNotes) message = '本月暂无订单标注';
     status.textContent = message;
     retry.hidden = !errors.length;
   }
 
   function hide() {
     request?.abort();
+    cancelAnimationFrame(pendingFrame);
     request = null;
   }
-  async function refresh() {
+  async function refresh({ force = false } = {}) {
+    const identity = JSON.stringify(window.planHubFrameAccount.current);
+    if (!force && request && accountKey === identity) return;
     hide();
+    if (accountKey !== identity) {
+      accountKey = identity;
+      selected = null;
+      days.clear();
+      body.replaceChildren();
+    }
     errors = [];
     if (orderApp?.status !== 'ready') { render(); return; }
     const controller = new AbortController();
     request = controller;
     pending = 2;
-    render();
+    if (body.childElementCount) renderStatus();
+    else render();
+
+    // Coalesce fast feeds, but still show a slow feed's counterpart as soon as possible.
+    let manual = [], subjects = [];
+    function applyResults() {
+      if (request !== controller) return;
+      days = indexDays(manual, subjects);
+      if (!pending) {
+        request = null;
+        if (!days.has(selected)) selected = null;
+      }
+      render();
+    }
     async function read(path, field, label, apply) {
       try {
         const response = await fetch(orderApp.url + path, { cache: 'no-store', redirect: 'error',
@@ -173,7 +211,14 @@ export function createOrderCalendar(panel, orderApp) {
       } catch {
         if (request === controller) { apply([]); errors.push(label); }
       } finally {
-        if (request === controller) { pending--; render(); }
+        if (request === controller) {
+          pending--;
+          if (pending) pendingFrame = requestAnimationFrame(applyResults);
+          else {
+            cancelAnimationFrame(pendingFrame);
+            applyResults();
+          }
+        }
       }
     }
     await Promise.all([
@@ -196,6 +241,6 @@ export function createOrderCalendar(panel, orderApp) {
       closeDetails({ restoreFocus: true });
     }
   });
-  retry.addEventListener('click', refresh);
+  retry.addEventListener('click', () => void refresh({ force: true }));
   return { refresh, hide };
 }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp,mkdir,readFile,writeFile,rename,rm,lstat,copyFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -9,6 +10,9 @@ import {loadAppIntegrations} from '../scripts/app-integrations.mjs';
 import {createServer} from '../scripts/dev-server.mjs';
 import {createServer as httpServer} from 'node:http';
 import {checkService} from '../scripts/container-runtime.mjs';
+import {askPublication} from '../scripts/registration-release.mjs';
+import {validateBindings} from '../scripts/delivery-validation.mjs';
+import {portablePythonArguments} from '../scripts/native-preview.mjs';
 import {loadRuntimeBindings} from '../scripts/service-ports.mjs';
 const json=value=>JSON.stringify(value,null,2)+'\n';
 async function fixture(t){
@@ -187,14 +191,14 @@ test('registration prepares both sides for static pages and for a conversion to 
   const initial=await loadRuntimeBindings(root);
   assert.deepEqual(initial.sample,{type:'static',healthPath:'/',stripPrefix:true,port:8782});
   await writeFile(path.join(root,'../sample/build.py'),'# fixture');
-  const release={build:{args:['build.py','--out','{output}']},arguments:['{payload}/server.py','--port','{port}'],environment:{DATA:'{data}'}};
+  const release={build:{args:['build.py','--out','{output}']},arguments:['-B','{payload}/server.py','--port','{port}'],environment:{DATA:'{data}'}};
   const update={...dynamic,port:8782,healthKeys:[],healthText:'ok',release,replace:true};
   await assert.rejects(planRegistration(root,{...update,port:4173}),/port/i);
   await assert.rejects(planRegistration(root,{...update,release:{...release,build:{args:['missing.py','{output}']}}}),/ENOENT|构建脚本/);
   assert.deepEqual(await loadRuntimeBindings(root),initial);
   await applyRegistration(await planRegistration(root,update));
   const profiles=await readJson(root,'config.local/publish.json');
-  assert.deepEqual(profiles.applications.old,{kind:'static'});
+  assert.deepEqual(Object.keys(profiles.applications),['sample']);
   assert.equal(profiles.applications.sample.build.command,'../runtime.exe');
   const bindings=await loadRuntimeBindings(root);
   assert.equal(bindings.sample.type,'service');
@@ -203,6 +207,74 @@ test('registration prepares both sides for static pages and for a conversion to 
   const dev=await readJson(root,'config.local/apps.json');
   assert.equal(dev.applications.sample.target,'http://127.0.0.1:{port}');
   assert.equal((await loadAppIntegrations(root)).sample.target,'http://127.0.0.1:8782');
+});
+
+test('wizard defaults satisfy the same Python entry check at registration, delivery and native startup',async t=>{
+  const {root}=await publicationFixture(t);
+  await mkdir(path.join(root,'../sample/scripts'));
+  await writeFile(path.join(root,'../sample/scripts/build_release.py'),'# fixture');
+  const accept=async(_label,value)=>value;
+  for(const args of [['app.py'],['-B','nested/app.py'],['nested\\app.py']]){
+    const input={...dynamic,start:{...dynamic.start,args:[...args,'--port',args[0]==='app.py'?String(dynamic.port):'{port}']}};
+    const release=await askPublication(accept,input);
+    const entryPoint=args.at(-1).replaceAll('\\','/');
+    assert.deepEqual(release.arguments,['-B','{payload}/'+entryPoint,'--port','{port}']);
+    const plan=await planRegistration(root,{...input,release});
+    const binding=JSON.parse(plan.files[3].content).applications.sample.binding;
+    const payload=path.join(root,'payload');
+    const manifest={appId:'sample',type:'service',healthPath:'/healthz',entryPoint};
+    const validate=argv=>validateBindings({sample:{...binding,arguments:argv,port:dynamic.port}},{sample:{manifest}});
+    validate(release.arguments);
+    const expanded=['-B',path.join(payload,entryPoint),'--port','9881'];
+    assert.deepEqual(portablePythonArguments(expanded,{payload,manifest}).slice(3),expanded.slice(1));
+    for(const invalid of [release.arguments.slice(1),['-B','{payload}/other.py'],['-B','{payload}/../private.py']]){
+      assert.throws(()=>validate(invalid),/sample.*-B/);
+    }
+    await assert.rejects(planRegistration(root,{...input,release:{...release,arguments:release.arguments.slice(1)}}),/sample.*-B/);
+  }
+  await assert.rejects(lstat(path.join(root,'config.local/publish.json')),/ENOENT/);
+});
+
+test('the packaged entry point takes precedence over the development script and other bundled scripts',async t=>{
+  const {root}=await publicationFixture(t);
+  const dir=path.join(root,'../prepared');
+  const files=[];
+  for(const name of ['nested/service.py','other.py','requirements.txt']){
+    const filename=path.join(dir,'payload',name);
+    await mkdir(path.dirname(filename),{recursive:true});
+    await writeFile(filename,'fixture');
+    files.push({path:name,bytes:7,sha256:createHash('sha256').update('fixture').digest('hex')});
+  }
+  await writeFile(path.join(dir,'app-release.json'),json({schemaVersion:1,sourceRevision:'fixture',version:'demo',appId:'sample',
+    type:'service',entryPoint:'nested/service.py',basePath:'/sample/',healthPath:'/healthz',dataMode:'external',files}));
+  const input={...dynamic,start:{...dynamic.start,args:['server.py','--port','{port}']}};
+  const ask=async(label,fallback)=>label.startsWith('发布来源')?'2':label.startsWith('标准包目录')?'../prepared':fallback;
+  const release=await askPublication(ask,input,undefined,undefined,root);
+  assert.deepEqual(release.arguments,['-B','{payload}/nested/service.py','--port','{port}']);
+  await planRegistration(root,{...input,release});
+  release.arguments[1]='{payload}/other.py';
+  await assert.rejects(planRegistration(root,{...input,release}),/sample.*nested\/service\.py/);
+});
+
+test('keeping a default build saves only its binding, even after other registrations and a template update',async t=>{
+  const {root}=await publicationFixture(t);
+  const template=path.join(root,'deploy/publish.example.json');
+  const profile={kind:'release',sourceRoot:'../sample',build:{command:'../runtime.exe',args:['old.py','{output}']}};
+  await writeFile(template,json({applications:{sample:profile}}));
+  await applyRegistration(await planRegistration(root,{...input,id:'unrelated',release:{}}));
+  profile.build.args[0]='new.py';
+  await writeFile(template,json({applications:{sample:profile}}));
+  await writeFile(path.join(root,'../sample/new.py'),'# fixture');
+  const release={keep:true,arguments:['-B','{payload}/app.py','--port','{port}']};
+  await applyRegistration(await planRegistration(root,{...dynamic,release}));
+  let profiles=(await readJson(root,'config.local/publish.json')).applications;
+  assert.deepEqual(Object.keys(profiles.sample),['binding']);
+  assert.equal(profiles.unrelated.kind,'static');
+  const custom={build:{args:['new.py','--custom','{output}']},arguments:release.arguments};
+  await applyRegistration(await planRegistration(root,{...dynamic,release:custom,replace:true}));
+  await applyRegistration(await planRegistration(root,{...input,id:'another',release:{}}));
+  profiles=(await readJson(root,'config.local/publish.json')).applications;
+  assert.deepEqual(profiles.sample.build.args,custom.build.args);
 });
 
 test('both published health formats reject a different application response',async t=>{

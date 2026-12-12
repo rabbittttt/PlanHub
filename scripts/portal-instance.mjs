@@ -1,4 +1,5 @@
-import {readFile,writeFile,mkdir,realpath,unlink,readdir} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {readFile,writeFile,mkdir,realpath,unlink,readdir,stat} from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -27,10 +28,59 @@ async function sopBackendCode(sourceRoot){
   ]));
 }
 
-export async function configurationId(settings,applications,python){
-  const files=(await readdir(SCRIPTS)).filter(name=>name.endsWith('.mjs')).sort();
-  const code=await Promise.all(files.map(async name=>[name,hash(await readFile(path.join(SCRIPTS,name)))]));
-  const backendCode=await sopBackendCode(settings.sourceRoot);
+// Fingerprint only the code used by the dev service. Publishing helpers
+// need not invalidate a healthy local instance.
+const DEV_MODULES=[
+  'start-local','dev-sop','dev-server','app-integrations','app-services','portal-instance',
+  'sop-python','health-check','service-process','service-ports','proxy-request'
+];
+
+export function validateVersionFiles(id,files=[]) {
+  if(!Array.isArray(files)||files.some(file=>typeof file!=='string'||!file.trim()||
+    path.isAbsolute(file)||file.split(/[\\/]/).includes('..'))){
+    throw new Error(id+' 的 start.versionFiles 应为相对于 cwd 的文件路径数组');
+  }
+}
+
+async function managedCode(id,start) {
+  const files=start.versionFiles??[];
+  validateVersionFiles(id,files);
+  // Only declared files and the launch script. Do not walk sibling projects,
+  // data directories, virtual environments or network shares.
+  const entry=start.args.find(arg=>!arg.startsWith('-')&&/\.(?:py|[cm]?js)$/i.test(arg));
+  const names=new Set(entry?[entry,...files]:files);
+  const results=[];
+  for(const name of names){
+    const filename=path.resolve(start.cwd,name);
+    try {
+      const directory=await realpath(start.cwd);
+      const relative=path.relative(directory,await realpath(filename));
+      if(path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep)||!(await stat(filename)).isFile()){
+        throw new Error('版本文件须是启动目录内的普通文件');
+      }
+      const digest=crypto.createHash('sha256');
+      for await(const chunk of createReadStream(filename))digest.update(chunk);
+      results.push([name,digest.digest('hex')]);
+    } catch(error) {
+      // Missing application inputs must not prevent other applications starting.
+      // Never silently reuse a process when we cannot identify the code.
+      console.warn(id+' 无法核对版本文件 '+name+'（'+(error.code||error.message)+'）');
+      results.push([name,crypto.randomUUID()]);
+    }
+  }
+  return [id,results];
+}
+
+export async function developmentCode(applications){
+  const portal=await Promise.all(DEV_MODULES.map(async name=>hash(await readFile(path.join(SCRIPTS,name+'.mjs')))));
+  const managed=await Promise.all(Object.entries(applications).filter(([,app])=>app.type==='proxy'&&app.start)
+    .map(([id,app])=>managedCode(id,app.start)));
+  return {portal,managed};
+}
+
+export async function configurationId(settings,applications,python,initialCode){
+  const code=initialCode??await developmentCode(applications);
+  const backendCode=settings.sourceRoot?await sopBackendCode(settings.sourceRoot):null;
   return hash(JSON.stringify({settings,applications,python,code,backendCode}));
 }
 export async function probePortal(port){
@@ -99,6 +149,31 @@ export async function stopPortal(root,port,report){
   const response=await fetch('http://127.0.0.1:'+port+STOP_PATH,{method:'POST',redirect:'error',headers:{'X-PlanHub-Control':record.token},signal:AbortSignal.timeout(3000)});
   await response.arrayBuffer();if(response.status!==202)throw new Error('门户未接受停止请求。');
   report?.('旧门户已接受停止请求（HTTP 202，PID '+running.pid+'），正在等待监听端口 '+port+' 释放。');
+  // The listener closes before in-flight saves finish. A cooperative dev
+  // instance removes its own record only after backend cleanup.
+  if(running.waitForShutdown){
+    const deadline=Date.now()+60000;
+    do {
+      try {
+        const contents=await readFile(filename,'utf8');
+        const state=JSON.parse(contents);
+        if(state.instanceId===running.instanceId&&state.shutdownIssue){
+          await unregisterPortal(root,{identity:running});
+          const {interrupted,backendsPending}=state.shutdownIssue;
+          throw new Error('门户监听已停止。'+(interrupted?'有请求超时中断，重试前请核对保存结果。':'')+
+            (backendsPending?'仍有后端退出状态未确认，请核对服务日志。':''));
+        }
+      }
+      catch(error) {
+        if(error instanceof SyntaxError){await new Promise(resolve=>setTimeout(resolve,100));continue;}
+        if(error.code!=='ENOENT')throw error;
+        report?.('旧门户已完成请求排空和后端清理。');
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }while(Date.now()<deadline);
+    throw new Error('门户仍在排空请求或回收服务，请核对启动日志。');
+  }
   for(let attempt=0;attempt<50;attempt++){
     const current=await probePortal(port);
     if(current&&current.instanceId!==running.instanceId){

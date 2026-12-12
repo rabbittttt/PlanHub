@@ -60,6 +60,9 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   assert.ok(!(await readdir(path.join(destination,'launcher'))).includes('migrate-storage.py'));
   assert.ok(!names.includes('start.cmd')&&!names.includes('stop.cmd'));
   const {manifest,releases,bindings}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
+  assert.deepEqual(Object.keys(bindings).sort(),['boutique','leads','planhub']);
+  assert.deepEqual(Object.keys(compose.services.planhub.depends_on).sort(),['boutique','leads','network']);
+  for(const name of ['health-check.mjs','runtime_requirements.py'])assert.ok(manifest.files['launcher/'+name],name);
   for(const [name,hash] of Object.entries(manifest.files))assert.equal(await hashFile(path.join(destination,name)),hash);
   assert.deepEqual(manifest.applications,['planhub','leads','boutique']);assert.equal(manifest.complete,true);
   assert.equal(compose.services.leads.network_mode,'service:network');assert.equal(compose.services.leads.pull_policy,'never');
@@ -143,6 +146,36 @@ test('binary-only Node installation packages offline with the exact bundled lice
   assert.deepEqual(await readFile(path.join(output,'node/LICENSE.txt')),await readFile(path.join(root,'deploy/licenses/node',process.version+'.LICENSE.txt')));
   assert.deepEqual((await readdir(bare)).sort(),['node.exe']);
 });
+test('streamed payload verification checks both independent manifests, byte count and completeness',async t=>{
+  const base=await temporary(t),destination=path.join(base,'program');
+  const portal=await release(base,'planhub',{'index.html':'x'.repeat(150000),'config/apps.json':'{"groups":[]}'});
+  await buildDelivery([portal],destination,{profilePath,withoutRuntime:true});
+  const deliveryPath=path.join(destination,'delivery.json');
+  const delivery=JSON.parse(await readFile(deliveryPath));
+  const file='releases/planhub/payload/index.html',manifest='releases/planhub/app-release.json';
+  const record=JSON.parse(await readFile(path.join(destination,manifest)));
+  const changed='y'.repeat(150000);
+  await writeFile(path.join(destination,file),changed);
+  await assert.rejects(validateDelivery(destination),/damaged/);
+  delivery.files[file]=sha(changed);await json(deliveryPath,delivery);
+  await assert.rejects(validateDelivery(destination),/发布文件校验失败/);
+  const entry=record.files.find(e=>e.path==='index.html');
+  entry.sha256=sha(changed);entry.bytes++;
+  await json(path.join(destination,manifest),record);
+  delivery.files[manifest]=await hashFile(path.join(destination,manifest));
+  await json(deliveryPath,delivery);
+  await assert.rejects(validateDelivery(destination),/发布文件校验失败/);
+  entry.bytes--;
+  await json(path.join(destination,manifest),record);
+  delivery.files[manifest]=await hashFile(path.join(destination,manifest));
+  await json(deliveryPath,delivery);
+  await validateDelivery(destination);
+  const extra='releases/planhub/payload/extra.txt';
+  await writeFile(path.join(destination,extra),'outside inner list');
+  delivery.files[extra]=sha('outside inner list');await json(deliveryPath,delivery);
+  await assert.rejects(validateDelivery(destination),/文件集合/);
+});
+
 test('release validation rejects undeclared private data and checksum or case collisions',async t=>{
   const base=await temporary(t),app=await release(base,'leads',{'index.html':'original'});
   await writeFile(path.join(app,'payload/secret.db'),'private');await assert.rejects(readRelease(app,'leads'),/私有路径/);

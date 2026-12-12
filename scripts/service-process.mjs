@@ -43,8 +43,28 @@ export function spawnService(command,args,{logDirectory,ipc=false,...options}) {
   } finally {for(const descriptor of descriptors)closeSync(descriptor);}
 }
 
+// Always signal synchronously (including process exit), but allow callers to
+// wait for the child's handles to close before reporting shutdown or cleanup.
+const stopping = new WeakMap();
 export function stopService(child) {
-  if(!child?.pid||child.exitCode!==null||child.signalCode!==null)return;
+  if (!child?.pid) return Promise.resolve(true);
+  if (stopping.has(child)) return stopping.get(child);
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  const closed = new Promise(resolve => {
+    const timeout = setTimeout(() => {
+      console.warn('等待子进程退出超时，PID '+child.pid+'，请核对服务日志。');
+      resolve(false);
+    }, 15000);
+    // File-backed stdio has no parent-side pipe to drain. An IPC worker can
+    // disconnect before the pipe opens on Windows and never emit "close".
+    const event = child.channel ? 'exit' : 'close';
+    child.once(event, () => { clearTimeout(timeout); resolve(true); });
+  });
+  stopping.set(child, closed);
+  terminate(child);
+  return closed;
+}
+function terminate(child) {
   if(process.platform==='win32') {
     // A Windows venv launcher can own a second Python process. Stop only this
     // child tree created by the portal; never target unrelated/reused services.

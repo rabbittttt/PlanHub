@@ -100,6 +100,7 @@ if(mode==='error'){
   await send({type:'ready',reused:false,warnings:mode==='warning'?['fixture optional service missing']:[]});
   if(process.connected)process.disconnect();
   if(mode==='ready-exit')setTimeout(()=>process.exit(7),120);
+  if(mode==='service-exit')setTimeout(()=>runtime.identity.unavailableApps=['late-app'],120);
 }
 `;
 
@@ -253,6 +254,17 @@ test('a ready message is rejected if the new worker exits during the settling in
   await assert.rejects(startBackground(['--port',String(port)],f.options('ready-exit',{settleMs:600})));
   assert.equal(await probePortal(port),null);
   assert.match((await launchedLogs(f.root)).stdout,/fixture-worker-start/);
+});
+
+
+test('settling reports a service that exited after readiness without stopping the portal',{timeout:15000},async t=>{
+  const f=await fixture(t),[port]=await ports(1);
+  f.track(port);
+  const running=await startBackground(['--port',String(port)],f.options('service-exit',{settleMs:600}));
+  assert.equal(running.warnings.length,1);
+  assert.match(running.warnings[0],/late-app.*暂不可用/);
+  assert.ok(await fixtureResponse(port));
+  await stopPortal(f.root,port);
 });
 
 test('forged readiness cannot adopt or terminate a different workspace instance',{timeout:15000},async t=>{

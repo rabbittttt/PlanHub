@@ -10,8 +10,8 @@ import {resolveNodeLicense} from './node-runtime-license.mjs';
 import {loadRuntimeBindings} from './service-ports.mjs';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const previewModules=['native-preview.mjs','preview-compatibility.mjs','windows-runtime.mjs','check-windows-runtime.py','delivery-validation.mjs'];
-const containerModules=['service-process.mjs','service-ports.mjs','container-runtime.mjs','local-preview-gateway.mjs','release-validation.mjs','dev-server.mjs','app-integrations.mjs','proxy-request.mjs','portal-instance.mjs'];
+const previewModules=['native-preview.mjs','preview-compatibility.mjs','windows-runtime.mjs','check-windows-runtime.py','runtime_requirements.py','delivery-validation.mjs'];
+const containerModules=['health-check.mjs','service-process.mjs','service-ports.mjs','container-runtime.mjs','local-preview-gateway.mjs','release-validation.mjs','dev-server.mjs','app-integrations.mjs','proxy-request.mjs','portal-instance.mjs'];
 const json=(file,value)=>writeFile(file,JSON.stringify(value,null,2)+'\n');
 function run(command,args,options={}){
   const result=spawnSync(command,args,{windowsHide:true,stdio:'inherit',...options});
@@ -43,7 +43,10 @@ export async function buildDelivery(releasePaths,destination,{withoutRuntime=fal
     if(!relative||(!relative.startsWith('..')&&!path.isAbsolute(relative)))throw new Error('Destination must be outside the input release');
   }
   await validateReleases(releases,{complete:true});
-  const bindings=await loadRuntimeBindings(root,profilePath);validateBindings(bindings,releases);
+  const configured=await loadRuntimeBindings(root,profilePath);
+  // Unpublished applications must never become live proxy destinations.
+  const bindings=Object.fromEntries(Object.entries(configured).filter(([id])=>Object.hasOwn(releases,id)));
+  validateBindings(bindings,releases);
   await mkdir(path.dirname(destination),{recursive:true});
   const output=await mkdtemp(path.join(path.dirname(destination),'.planhub-partial-'));
   try{

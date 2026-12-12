@@ -82,7 +82,7 @@ class AppNavigationTests(unittest.TestCase):
                     kind = 'text/html'
                 else:
                     return super().do_HEAD() if head else super().do_GET()
-                self.send_response(owner.status.get(path, 200))
+                self.send_response(owner.status.get((method, path), owner.status.get(path, 200)))
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
@@ -251,6 +251,33 @@ class AppNavigationTests(unittest.TestCase):
         panel.get_by_text('暂无对账周报', exact=False).wait_for()
         self.assertNotIn('本期暂无异常', panel.inner_text())
 
+    def test_same_account_failed_refresh_marks_previous_report_and_clears_on_retry(self):
+        detail = self.register_reconciliation()
+        issue = {'title': '新核对项', 'detail': '原始说明', 'type': 'new_rule', 'group_key': 'missing'}
+        self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12'],
+                                       'result': {'groups': [], 'issues': [issue]}}
+        self.page.reload()
+        panel = self.page.locator('#reconciliation-panel')
+        panel.get_by_text('新核对项', exact=True).wait_for()
+        self.status[detail] = 503
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        panel.get_by_text('更新失败，显示', exact=False).wait_for()
+        self.assertIn('新核对项', panel.inner_text())
+        self.assertIn('2026-12-07 周报', panel.inner_text())
+        self.assertRegex(panel.inner_text(), r'\d\d:\d\d 读取的结果')
+        self.status[detail] = 200
+        self.json_responses[detail]['result']['issues'] = [{}]
+        with self.page.expect_response(lambda r: r.url.endswith(detail)):
+            panel.get_by_role('button', name='重试').click()
+        panel.get_by_role('button', name='重试').wait_for()
+        self.assertIn('更新失败', panel.inner_text())
+        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.json_responses[detail]['result']['issues'] = []
+        panel.get_by_role('button', name='重试').click()
+        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        self.assertNotIn('新核对项', panel.inner_text())
+        self.assertNotIn('更新失败', panel.inner_text())
+
     def test_home_reconciliation_discards_results_after_account_changes(self):
         detail = self.register_reconciliation()
         self.local_preview = False
@@ -271,9 +298,15 @@ class AppNavigationTests(unittest.TestCase):
         self.page.evaluate(send, 'account-a')
         panel.get_by_text('本期暂无异常', exact=False).wait_for()
         self.assertEqual(json.loads(unquote(self.reconcile_headers[detail]))['account'], 'account-a')
+        self.status[detail] = 503
+        self.page.evaluate(send, 'account-b')
+        panel.get_by_text('暂时无法读取核对结果', exact=True).wait_for()
+        self.assertNotIn('2026-12-07 周报', panel.inner_text())
+        self.assertNotIn('读取的结果', panel.inner_text())
+        self.status[detail] = 200
         gate = self.delays['GET', detail] = threading.Event()
         with self.page.expect_request(lambda request: request.url.endswith(detail)):
-            self.page.evaluate(send, 'account-b')
+            self.page.evaluate(send, 'account-c')
         self.page.evaluate(send, '')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
         gate.set()
@@ -363,6 +396,29 @@ class AppNavigationTests(unittest.TestCase):
         cell.get_by_text('保留的日标注', exact=False).first.wait_for()
         self.assertTrue(calendar.get_by_role('button', name='下个月').is_enabled())
 
+    def test_home_coalesces_inflight_refresh_and_preserves_calendar_tiles(self):
+        detail = self.register_reconciliation()
+        self.json_responses[detail] = None
+        paths = (detail, '/alternate-order/api/annotations', '/alternate-order/api/catalog')
+        gate = threading.Event()
+        for path in paths:
+            self.delays['GET', path] = gate
+        calendar = self.open_calendar([{'date': '2027-01-08', 'text': '原始批注', 'subject': '*'}], [])
+        self.page.evaluate("""() => {
+            for (let i=0; i<10; i++) document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        gate.set()
+        tile = calendar.locator('[data-date="2027-01-08"] button')
+        tile.wait_for()
+        self.page.get_by_text('暂无对账周报', exact=True).wait_for()
+        self.assertEqual([self.counts['GET', path] for path in paths], [1, 1, 1])
+        original = tile.element_handle()
+        tile.click()
+        self.assertEqual(original.get_attribute('aria-expanded'), 'true')
+        self.page.keyboard.press('Escape')
+        self.assertTrue(original.evaluate('(el) => el.isConnected && document.activeElement === el'))
+        self.assertEqual(original.get_attribute('aria-expanded'), 'false')
+
     def test_business_account_reaches_sop_and_vehicle_config_on_load_switch_and_signout(self):
         apps = self.config['groups'][0]['apps']
         for name in ('sop', 'vehicle-config'):
@@ -407,12 +463,13 @@ class AppNavigationTests(unittest.TestCase):
             self.frame().get_by_role('textbox').fill(app + ' draft')
             instances[app] = self.frame().evaluate('window.instance')
         self.navigate('home')
-        for app in ('alpha', 'beta', 'alpha'):
+        for app in ('alpha', 'beta') * 2 + ('alpha',):
             self.navigate(app)
             self.assertEqual(self.frame().evaluate('window.instance'), instances[app])
             self.assertEqual(self.frame().get_by_role('textbox').input_value(), app + ' draft')
             self.assertEqual(self.counts['HEAD', f'/{app}/'], 1)
             self.assertEqual(self.counts['GET', f'/{app}/'], 1)
+            self.assertEqual(self.page.locator('iframe').count(), len(instances))
             self.assertEqual(self.page.locator('iframe:visible').count(), 1)
         self.page.go_back()
         self.page.wait_for_function("() => document.querySelector('#app-frame')?.dataset.app==='beta'")
@@ -421,6 +478,35 @@ class AppNavigationTests(unittest.TestCase):
         self.page.wait_for_selector('#frame-overlay', state='hidden')
         self.assertNotEqual(self.frame().evaluate('window.instance'), instances['beta'])
         self.assertEqual(self.page.locator('iframe').count(), 1)
+
+    def test_failed_get_after_head_discards_document_and_retries(self):
+        for app, head, status, message in (
+                ('alpha', 200, 503, '业务服务暂不可用'), ('beta', 405, 404, '尚未找到应用页面')):
+            self.status['HEAD', f'/{app}/'] = head
+            self.status['GET', f'/{app}/'] = status
+            self.navigate(app, ready=False)
+            self.page.wait_for_selector('#retry-app', state='visible')
+            self.assertIn(message, self.page.locator('#frame-detail').inner_text())
+            self.assertNotIn('维护', self.page.locator('#frame-detail').inner_text())
+            self.assertEqual(self.page.locator(f'iframe[data-app="{app}"]').count(), 0)
+            self.status['GET', f'/{app}/'] = 200
+            self.page.locator('#retry-app').click()
+            self.page.wait_for_selector('#frame-overlay', state='hidden')
+            self.assertEqual(self.counts['GET', f'/{app}/'], 2)
+
+    def test_frame_status_falls_back_to_proxy_timing_in_older_browsers(self):
+        self.page.add_init_script("""Object.defineProperty(PerformanceNavigationTiming.prototype,
+            'responseStatus', {value: undefined});""")
+        def respond(route):
+            status = 502 if route.request.method == 'GET' else 200
+            route.fulfill(status=status, content_type='text/html', body='test document',
+                          headers={'Server-Timing': f'planhub-document;desc="{status}"'})
+
+        self.page.route('**/alpha/', respond)
+        self.navigate('alpha', ready=False)
+        self.page.wait_for_selector('#retry-app', state='visible')
+        self.assertIn('业务服务暂不可用', self.page.locator('#frame-detail').inner_text())
+        self.assertEqual(self.page.locator('iframe').count(), 0)
 
     def test_failure_retry_and_pending_do_not_reuse_failed_documents(self):
         self.status['/alpha/'] = 503
@@ -537,6 +623,34 @@ class AppNavigationTests(unittest.TestCase):
         tooltip.wait_for(state='visible')
         self.page.locator('#nav-toggle').click()
         tooltip.wait_for(state='hidden')
+
+    def test_drawer_keeps_keyboard_inside_and_releases_background_at_breakpoint(self):
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        toggle = self.page.locator('#nav-toggle')
+        main = self.page.locator('#main')
+        toggle.click()
+        self.assertTrue(self.page.locator('#home-link:focus').count())
+        for direction in ('Tab', 'Shift+Tab'):
+            for _ in range(8):
+                self.page.keyboard.press(direction)
+                self.assertTrue(self.page.evaluate("document.querySelector('.sidebar').contains(document.activeElement)"))
+        self.page.keyboard.press('Escape')
+        self.assertTrue(self.page.locator('#nav-toggle:focus').count())
+        self.assertFalse(main.evaluate('el => el.inert'))
+        toggle.click()
+        self.page.keyboard.press('Tab')
+        self.assertTrue(self.page.locator('a[data-app="alpha"]:focus').count())
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_url('**/#/app/alpha')
+        self.page.wait_for_selector('#frame-overlay', state='hidden')
+        self.assertFalse(main.evaluate('el => el.inert'))
+        toggle.click()
+        self.assertTrue(main.evaluate('el => el.inert'))
+        self.page.set_viewport_size({'width': 641, 'height': 844})
+        self.page.wait_for_function("!document.querySelector('#main').inert")
+        self.page.set_viewport_size({'width': 640, 'height': 844})
+        self.page.wait_for_function("document.querySelector('#main').inert")
+        self.assertTrue(self.page.locator('a[data-app="alpha"]:focus').count())
 
     def test_mobile_navigation_keeps_hidden_pages_out_of_focus_order(self):
         for width, height in ((375, 812), (812, 375)):

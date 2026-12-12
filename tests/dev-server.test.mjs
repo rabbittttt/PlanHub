@@ -129,3 +129,74 @@ test('ready static apps require artifacts while pending and hidden apps do not',
   await save();
   await assert.rejects(validateWorkspace(root), /挂载不一致/);
 });
+
+test('registry gates active mounts and ready routes before startup', async t => {
+  const root=await fixture(t);
+  await mkdir(path.join(root,'integration'));
+  await writeFile(path.join(root,'package.json'),JSON.stringify({version:'1'}));
+  const entries=[
+    {id:'sample',name:'Example',url:'/sample/',enabled:true,status:'ready'},
+    {id:'sop',name:'SOP',url:'/sop/',enabled:true,status:'ready'}
+  ];
+  const save=()=>writeFile(path.join(root,'portal/config/apps.json'),JSON.stringify({
+    platform:{name:'Fixture',version:'1'},groups:[{id:'main',name:'Main',apps:entries}]
+  }));
+  await save();
+  await assert.rejects(validateWorkspace(root),/sample.*缺少接入映射/);
+  const proxy={type:'proxy',target:'http://127.0.0.1:8765',rootRoutes:[],stripPrefix:true,
+    healthPath:'/health',healthKeys:['app'],healthExpected:{app:'sample'},start:null};
+  await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({applications:{sample:proxy,orphan:proxy}}));
+  assert.deepEqual(Object.keys(await loadAppIntegrations(root)),['sample']);
+  assert.equal((await validateWorkspace(root)).warnings.length,2);
+  const invalid={...proxy,start:{cwd:'.',command:'node',args:[],versionFiles:['../outside.py']}};
+  await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({applications:{sample:invalid}}));
+  await assert.rejects(validateWorkspace(root),/versionFiles/);
+  await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({applications:{sample:proxy}}));
+  entries[0].url='/wrong/';await save();
+  await assert.rejects(validateWorkspace(root),/sample.*挂载不一致/);
+  entries[0].enabled=false;entries[1].enabled=false;await save();
+  const {isAppEnabled}=await import('../scripts/app-integrations.mjs');
+  assert.equal(await isAppEnabled(root,'sop'),false);
+  assert.deepEqual(await loadAppIntegrations(root),{});
+  assert.equal((await validateWorkspace(root)).warnings.length,0);
+});
+
+test('large files stream complete bytes, support HEAD and release interrupted downloads', async t => {
+  const root=await fixture(t);
+  const value='xyz'.repeat(1024*1024);
+  await writeFile(path.join(root,'portal/large.html'),value);
+  const port=await serve(t,root);
+  const head=await request(port,'/large.html','HEAD');
+  assert.equal(head.body,'');assert.equal(Number(head.headers['content-length']),value.length);
+  const response=await fetch('http://127.0.0.1:'+port+'/large.html');
+  await response.body.cancel();
+  const missing=await fetch('http://127.0.0.1:'+port+'/missing.html',{headers:{'sec-fetch-dest':'iframe'}});
+  assert.equal(missing.status,404);
+  assert.equal(missing.headers.get('server-timing'),'planhub-document;desc="404"');
+  await missing.text();
+  const next=await request(port,'/large.html');
+  assert.equal(next.status,200);assert.ok(next.body===value);
+});
+
+test('draining rejects new traffic, preserves accepted responses, and bounds a stuck request',async t=>{
+  const {drainServer}=await import('../scripts/dev-server.mjs');
+  for(const stalled of [false,true]){
+    let accepted;
+    const ready=new Promise(resolve=>{accepted=resolve;});
+    const server=http.createServer((req,res)=>accepted(res));
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    t.after(()=>{server.close();server.closeAllConnections();});
+    const port=server.address().port;
+    const pending=request(port,'/save','POST').catch(error=>error);
+    const res=await ready;
+    let timeouts=0;
+    const finished=drainServer(server,{timeoutMs:stalled?100:3000,onTimeout:()=>timeouts++});
+    assert.equal(drainServer(server),finished);
+    assert.equal(server.listening,false);
+    if(!stalled)res.end('saved');
+    await finished;
+    if(stalled)assert.ok((await pending) instanceof Error);
+    else assert.equal((await pending).body,'saved');
+    assert.equal(timeouts,stalled?1:0);
+  }
+});

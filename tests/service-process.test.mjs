@@ -6,10 +6,11 @@ import {mkdtemp,readFile,realpath,rm,writeFile,stat} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
+import http from 'node:http';
 import {PassThrough,Readable} from 'node:stream';
 import {finished} from 'node:stream/promises';
 import {mirrorContainerLog,spawnService,stopService} from '../scripts/service-process.mjs';
-import {startAppServices} from '../scripts/app-services.mjs';
+import {START_CONCURRENCY,startAppServices} from '../scripts/app-services.mjs';
 
 async function fixture(t){
  const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'portal-service-log-')));
@@ -38,7 +39,7 @@ test('large backend logs go directly to files and requests remain responsive',as
   const body=await healthy('http://127.0.0.1:'+listenPort);assert.equal(body.files,true);
   const out=await readFile(child.serviceLogs.stdout,'utf8'),err=await readFile(child.serviceLogs.stderr,'utf8');
   assert.ok(out.length>=2*1024*1024);assert.match(err,/stderr-marker/);assert.match(err,/request/);
- }finally{stopService(child);await new Promise(r=>setTimeout(r,200));}
+ }finally{assert.equal(await stopService(child),true);}
 });
 
 test('Windows shutdown also stops a launcher-owned grandchild listener',{skip:process.platform!=='win32'},async t=>{
@@ -46,8 +47,7 @@ test('Windows shutdown also stops a launcher-owned grandchild listener',{skip:pr
  const worker="require('http').createServer((q,r)=>r.end('{}')).listen("+listenPort+",'127.0.0.1');";
  const launcher="const c=require('child_process').spawn(process.execPath,['-e',"+JSON.stringify(worker)+"],{stdio:'inherit',windowsHide:true});c.on('exit',()=>process.exit());setInterval(()=>{},1000);";
  const child=spawnService(process.execPath,['-e',launcher],{cwd:root,logDirectory:root});
- try{await healthy('http://127.0.0.1:'+listenPort);}finally{stopService(child);}
- await new Promise(r=>setTimeout(r,200));
+ try{await healthy('http://127.0.0.1:'+listenPort);}finally{assert.equal(await stopService(child),true);}
  const probe=net.createServer();
  await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(listenPort,'127.0.0.1',resolve);});
  await new Promise(r=>probe.close(r));
@@ -65,7 +65,7 @@ test('service launcher passes per-application environment without changing its p
   assert.equal(response.logDir,path.join(root,'state','logs','forecast'));
   assert.equal(response.prefix,'/fixture/');assert.equal(response.data,'../persistent');
   assert.equal(inherited.APP_PUBLIC_PREFIX,'/previous/');
- }finally{stop();await new Promise(r=>setTimeout(r,200));}
+ }finally{assert.deepEqual(await stop(),[true]);}
 });
 
 test('partial startup reports warnings and stopping the portal preserves a reused independent service',async t=>{
@@ -81,7 +81,7 @@ test('partial startup reports warnings and stopping the portal preserves a reuse
   assert.equal(stop.failures.length,1);assert.match(stop.failures[0],/missing.*暂不可用/);
   stop();
   assert.equal((await healthy('http://127.0.0.1:'+listenPort)).app,'reused-fixture');
- }finally{stopService(independent);await new Promise(r=>setTimeout(r,200));}
+ }finally{assert.equal(await stopService(independent),true);}
 });
 
 
@@ -108,5 +108,62 @@ test('managed services reject healthy foreign listeners and their portal routes 
    assert.equal((await fetch(origin+endpoint,{method:'POST',body:'must not reach old service'})).status,503);
   }
   stop();assert.equal((await healthy('http://127.0.0.1:'+listenPort)).app,'foreign');
- }finally{stop?.();if(portal){portal.closeAllConnections();await new Promise(resolve=>portal.close(resolve));}stopService(independent);await new Promise(r=>setTimeout(r,200));}
+  }finally{
+    await stop?.();
+    if(portal){portal.closeAllConnections();await new Promise(resolve=>portal.close(resolve));}
+    assert.equal(await stopService(independent),true);
+  }
+});
+
+async function slowService(t) {
+  let allow,notify;
+  const started=new Promise(resolve=>{notify=resolve;});
+  const hold=new Promise(resolve=>{allow=resolve;});
+  const upstream=http.createServer(async(req,res)=>{notify();await hold;res.end('{"app":"late"}');});
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{allow();upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));});
+  const app={type:'proxy',target:'http://127.0.0.1:'+upstream.address().port,healthPath:'/health',healthKeys:['app'],healthExpected:{app:'late'},healthTimeoutMs:10000};
+  return {app,started,allow};
+}
+
+async function until(check,message){
+  const deadline=Date.now()+5000;
+  while(!check()){
+    assert.ok(Date.now()<deadline,message);
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+}
+
+test('a slow service leaves a slot for a fast one and the summary reports an exit during startup',{timeout:18000},async t=>{
+  const root=await fixture(t),slow=await slowService(t),listenPort=await port();
+  const code="require('http').createServer((req,res)=>{res.end(JSON.stringify({app:'first'}));if(req.url==='/exit')res.on('finish',()=>process.exit(0));}).listen("+listenPort+",'127.0.0.1');";
+  const fast={type:'proxy',target:'http://127.0.0.1:'+listenPort,healthPath:'/health',healthKeys:['app'],healthExpected:{app:'first'},start:{cwd:root,command:process.execPath,args:['-e',code]}};
+  const launching=startAppServices({slow:slow.app,first:fast},{root,logRoot:root});
+  try{
+    await slow.started;
+    await until(()=>fast.startupUnavailable===false,'A slow probe blocked the fast application');
+    assert.equal(slow.app.startupUnavailable,true);
+    await fetch(fast.target+'/exit',{signal:AbortSignal.timeout(2000)}).then(r=>r.text());
+    await until(()=>fast.startupUnavailable,'Exited service remained ready');
+    slow.allow();
+    const stop=await launching;
+    assert.deepEqual(stop.unavailableApps,['first']);
+    assert.equal(stop.failures.length,1);
+    assert.match(stop.failures[0],/first.*已退出.*stderr\.log/);
+  }finally{slow.allow();await (await launching)();}
+});
+
+test('cancellation stops only the owned services and never starts another queued service',{timeout:16000},async t=>{
+  const root=await fixture(t),controller=new AbortController();
+  const probes=await Promise.all(Array.from({length:START_CONCURRENCY+1},()=>slowService(t)));
+  const apps=Object.fromEntries(probes.map(({app},i)=>['service'+i,app]));
+  const launching=startAppServices(apps,{root,signal:controller.signal});
+  try{
+    await Promise.all(probes.slice(0,START_CONCURRENCY).map(p=>p.started));
+    assert.equal(probes.at(-1).app.checkAvailability,undefined);
+    controller.abort();
+    const stop=await launching;
+    assert.equal(probes.at(-1).app.checkAvailability,undefined);
+    assert.deepEqual(stop.failures,[]);
+  }finally{controller.abort();for(const probe of probes)probe.allow();await (await launching)();}
 });

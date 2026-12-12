@@ -1,8 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {createReadStream} from 'node:fs';
 import {readFile,readdir,lstat} from 'node:fs/promises';
-import {readRelease} from './release-validation.mjs';
+import {digestFile,readRelease,validatePythonEntry} from './release-validation.mjs';
 
 export const DELIVERY_SCHEMA=2;
 export const DELIVERY_PLATFORM='windows/amd64+linux/amd64';
@@ -13,7 +12,7 @@ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof v
 // Snapshot data does not depend on the transport ports assigned to services.
 export const snapshotContractHash=bindings=>crypto.createHash('sha256').update(JSON.stringify(canonical(Object.fromEntries(Object.entries(runtimeContract(bindings)).map(([id,{port,...binding}])=>[id,binding]))))).digest('hex');
 export const readJson=async file=>JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
-export async function hashFile(file){const hash=crypto.createHash('sha256');for await(const bytes of createReadStream(file))hash.update(bytes);return hash.digest('hex');}
+export async function hashFile(file){return (await digestFile(file)).sha256;}
 export function safeName(name){return typeof name==='string'&&name.length>0&&!/[\\:*?"<>|\x00-\x1f]/.test(name)&&!name.startsWith('/')&&name.split('/').every(p=>p&&!p.startsWith('.')&&!/[. ]$/.test(p));}
 export async function noLinks(file){
   for(let current=path.resolve(file);;current=path.dirname(current)){
@@ -64,6 +63,7 @@ export function validateBindings(bindings,releases){
   }
   for(const [id,release] of Object.entries(releases)){
     if(!bindings[id]||bindings[id].type!==release.manifest.type)throw new Error('Configure the runtime binding for '+id);
+    if(release.manifest.type==='service')validatePythonEntry(bindings[id].arguments,release.manifest);
     const health=id==='sop'?'/sop'+release.manifest.healthPath.replace(/^\/sop/,''):release.manifest.healthPath;
     if(bindings[id].healthPath!==health)throw new Error('Health path differs from runtime binding: '+id);
   }
@@ -76,16 +76,28 @@ export async function validateDelivery(packageRoot,{requireComplete=false}={}){
   if(!['included',manifest.complete?'reuse':'none'].includes(runtimeMode))throw new Error('Invalid Windows runtime mode.');
   if(!Array.isArray(manifest.applications)||!manifest.applications.length||new Set(manifest.applications).size!==manifest.applications.length||manifest.applications.some(id=>!/^[a-z][a-z0-9-]{0,39}$/.test(id)||id==='network'))throw new Error('Invalid delivery application set');
   if(!manifest.files||typeof manifest.files!=='object'||Array.isArray(manifest.files))throw new Error('Invalid delivery checksums');
-  const names=new Set();
+  // Check the delivery and application manifests against the same stream.
+  // Never reuse digests across the source, copy or final verification stages.
+  const names=new Set(),deferred=new Set();
   for(const [name,hash] of Object.entries(manifest.files)){
     if(!safeDeliveryPath(name)||name==='delivery.json'||names.has(name.toLowerCase())||!/^[a-f0-9]{64}$/.test(hash))throw new Error('Invalid delivery checksum entry');
     names.add(name.toLowerCase());await noLinks(path.join(root,name));
-    if(await hashFile(path.join(root,name))!==hash)throw new Error('Delivery file is damaged: '+name);
+    const payload=/^releases\/([^/]+)\/payload\//.exec(name);
+    if(payload&&manifest.applications.includes(payload[1]))deferred.add(name);
+    else if(await hashFile(path.join(root,name))!==hash)throw new Error('Delivery file is damaged: '+name);
   }
   const actual=(await deliveryFiles(root)).filter(name=>name!=='delivery.json');
   if(actual.length!==names.size||actual.some(name=>!Object.hasOwn(manifest.files,name)))throw new Error('Delivery file set differs from its manifest');
   const releases={};
-  for(const id of manifest.applications){releases[id]=await readRelease(path.join(root,'releases',id),id);if(manifest.versions?.[id]!==releases[id].manifest.version)throw new Error('Delivery version differs: '+id);}
+  for(const id of manifest.applications){
+    const checkPayload=(relative,hash)=>{
+      const name='releases/'+id+'/payload/'+relative;
+      if(!deferred.delete(name)||manifest.files[name]!==hash)throw new Error('Delivery file is damaged: '+name);
+    };
+    releases[id]=await readRelease(path.join(root,'releases',id),id,{checkPayload});
+    if(manifest.versions?.[id]!==releases[id].manifest.version)throw new Error('Delivery version differs: '+id);
+  }
+  if(deferred.size)throw new Error('Unverified delivery payload: '+deferred.values().next().value);
   await validateReleases(releases,{complete:manifest.complete});
   const bindings=await readJson(path.join(root,'bindings.json'));validateBindings(bindings,releases);
   if(crypto.createHash('sha256').update(JSON.stringify(runtimeContract(bindings))).digest('hex')!==manifest.contractHash)throw new Error('Runtime bindings differ from delivery');

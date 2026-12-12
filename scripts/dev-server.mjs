@@ -1,10 +1,11 @@
 import http from 'node:http';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {loadAppIntegrations, publicFile, STATIC_MIME_TYPES} from './app-integrations.mjs';
-import {proxyRequest} from './proxy-request.mjs';
+import {proxyRequest,frameTiming} from './proxy-request.mjs';
 import {handlePortalControl} from './portal-instance.mjs';
 import {readServicePorts} from './service-ports.mjs';
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,6 +28,29 @@ export function parseRequestPath(rawUrl) {
   return { pathname: decoded, parts };
 }
 
+// Stop accepting connections immediately, then let accepted requests finish.
+const drains = new WeakMap();
+export function drainServer(server, {timeoutMs=30000, onTimeout=()=>console.warn('门户关闭等待超时，未完成的请求将中断。')}={}) {
+  if (drains.has(server)) return drains.get(server);
+  const drained = new Promise(resolve => {
+    // A keep-alive socket may become idle only after close() has begun.
+    const reap = setInterval(() => server.closeIdleConnections(), 100);
+    reap.unref();
+    const deadline = setTimeout(() => {
+      onTimeout();
+      server.closeAllConnections();
+    }, timeoutMs);
+    deadline.unref();
+    server.close(() => {
+      clearInterval(reap);
+      clearTimeout(deadline);
+      resolve();
+    });
+  });
+  drains.set(server, drained);
+  return drained;
+}
+
 /** Local-only preview; the optional loopback SOP bridge does not provide Windows authentication. */
 export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null, runtime = null, localPreview = false } = {}) {
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
@@ -34,6 +58,8 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     const send = (status, message, extra = {}) => {
       const body = Buffer.from(message);
+      const timing = frameTiming(request, status);
+      if (timing) headers['Server-Timing'] = timing;
       response.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length, ...extra });
       response.end(request.method === 'HEAD' ? undefined : body);
     };
@@ -47,7 +73,11 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
     const proxyEntry = Object.entries(applications || {}).find(([id, app]) => app.type === 'proxy' && (parts[0] === id || app.rootRoutes.includes(pathname)));
     if (proxyEntry) {
       const [id, app] = proxyEntry;
-      if(app.startupUnavailable)return send(503,'Application startup failed; stop the old independent service and restart the portal.');
+      try {
+        const available = app.checkAvailability ? await app.checkAvailability() : !app.startupUnavailable;
+        if (!available) return send(503, 'Service unavailable');
+      } catch { return send(503, 'Service unavailable'); }
+      if (response.destroyed) return;
       if (pathname === '/' + id) return send(308, 'Redirecting', {Location: directoryLocation()});
       const upstreamPath = parts[0] === id && app.stripPrefix ? request.url.slice(id.length + 1) : request.url;
       proxyRequest(request, response, app, upstreamPath, send);
@@ -91,11 +121,29 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
         info = await stat(candidate);
       }
       if (!info.isFile() || !Object.hasOwn(STATIC_MIME_TYPES, path.extname(candidate).toLowerCase())) return send(404, 'Not found');
-      // Read before sending headers so an interrupted publication returns a clear error.
-      const content = request.method === 'HEAD' ? null : await readFile(candidate);
-      response.writeHead(200, { ...headers, 'Content-Type': STATIC_MIME_TYPES[path.extname(candidate).toLowerCase()], 'Content-Length': content?.length ?? info.size });
-      response.end(content);
+      const sendHeaders = size => response.writeHead(200, {
+        ...headers, 'Content-Type': STATIC_MIME_TYPES[path.extname(candidate).toLowerCase()], 'Content-Length': size
+      });
+      if (request.method === 'HEAD') { sendHeaders(info.size); response.end(); return; }
+      const file = await open(candidate, 'r');
+      try {
+        const current = await file.stat();
+        if (!current.isFile()) return send(404, 'Not found');
+        if (current.size <= 256 * 1024) {
+          // Keep small-file errors recoverable before sending headers.
+          const content = await file.readFile();
+          sendHeaders(content.length);
+          response.end(content);
+        } else {
+          const stream = file.createReadStream({end:current.size - 1});
+          sendHeaders(current.size);
+          await pipeline(stream, response, {end:false});
+          if (stream.bytesRead !== current.size) response.destroy();
+          else response.end();
+        }
+      } finally { await file.close(); }
     } catch (error) {
+      if (response.headersSent || response.destroyed) { response.destroy(); return; }
       if (['ENOENT', 'ENOTDIR'].includes(error.code)) return send(404, 'Not found');
       if (['EACCES', 'EPERM'].includes(error.code)) return send(403, 'Forbidden');
       send(500, 'Unable to read preview file');

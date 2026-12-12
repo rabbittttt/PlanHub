@@ -11,5 +11,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
   console.log('正在停止本地门户及其启动的后端，请等待完成。');
   await stopPortal(ROOT,port);
   console.log('本地门户及其启动的后端已停止，可重新打开“启动本地门户.cmd”。');
- }catch(error){console.error('未停止门户：'+error.message);process.exitCode=1;}
+ }catch(error){console.error('停止门户时出现异常：'+error.message);process.exitCode=1;}
 }

@@ -18,6 +18,10 @@ $config=Join-Path $fixture 'config.local/publish.json'
 Write-AppReleaseJson $config @{applications=@{planhub=@{kind='portal';sourceRevision='test'};leads=@{kind='static'}}}
 $publish=Join-Path $fixture 'deploy/Publish-App.ps1'
 try {
+    $profileInfo=@(& $publish -ShowProfiles -ConfigPath $config)
+    Check (($profileInfo|Where-Object appId -eq 'planhub').buildSource -eq '本机') 'Override must be distinguishable'
+    Check (($profileInfo|Where-Object appId -eq 'leads').buildSource -eq '模板') 'Legacy static must resolve from template'
+    Check (-not(Test-Path -LiteralPath (Join-Path $fixture 'staging'))) 'Listing sources must not create a release'
     $result=& $publish -AppId planhub -Version test-v1 -ConfigPath $config -NonInteractive -BuildOnly
     $release=Assert-AppRelease $result.releasePath
     Check ($release.Files.Count -eq 2) 'Portal payload should contain only portal files'
@@ -49,7 +53,7 @@ try {
     $templateFile=Join-Path $fixture 'deploy/publish.example.json'
     Write-AppReleaseJson $templateFile @{applications=@{leads=@{kind='release';releasePath='../service-release'}}}
     $localProfiles=@{planhub=@{kind='portal';sourceRevision='test'}}
-    foreach($entry in @($null,@{kind='static'},@{kind='static';businessSourceConfirmed=$false})){
+    foreach($entry in @($null,@{kind='static'},@{kind='static';businessSourceConfirmed=$false},@{binding=@{type='service'}})){
         if($null -ne $entry){$localProfiles.leads=$entry}
         Write-AppReleaseJson $config @{applications=$localProfiles}
         $before=(Get-FileHash -LiteralPath $config).Hash

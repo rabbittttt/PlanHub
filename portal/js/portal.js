@@ -46,7 +46,10 @@ function deliverFrameAccount(entry) {
 }
 window.addEventListener('planhub-account-change', () => {
   appFrames.forEach(deliverFrameAccount);
-  if (current === 'home') void reconciliation?.refresh();
+  if (current === 'home') {
+    void reconciliation?.refresh();
+    void calendar?.refresh();
+  }
 });
 
 function element(tag, className, text) {
@@ -91,6 +94,14 @@ function persistSidebar(open) {
   }
 }
 
+function syncDrawer() {
+  const modal = mobileMedia.matches && shell.classList.contains('nav-open');
+  $('main').inert = modal;
+  document.querySelector('.skip-link').inert = modal;
+  if (modal) (primaryNav.querySelector('[aria-current="page"]') || $('home-link')).focus();
+}
+mobileMedia.addEventListener('change', syncDrawer);
+
 function setNavigationOpen(open) {
   shell.classList.toggle('nav-open', open);
   const label = open ? '收起应用导航' : '展开应用导航';
@@ -98,6 +109,7 @@ function setNavigationOpen(open) {
   navToggle.setAttribute('aria-label', label);
   navToggle.dataset.tooltip = label;
   if (open) hideTooltip();
+  syncDrawer();
 }
 
 try {
@@ -114,6 +126,7 @@ navToggle.addEventListener('click', () => {
 
 navBackdrop.addEventListener('click', () => {
   setNavigationOpen(false);
+  navToggle.focus();
   persistSidebar(false);
 });
 
@@ -144,7 +157,16 @@ sidebar.addEventListener('focusout', event => {
 primaryNav.addEventListener('scroll', hideTooltip);
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && mobileMedia.matches && shell.classList.contains('nav-open')) {
+  if (!mobileMedia.matches || !shell.classList.contains('nav-open')) return;
+  if (event.key === 'Tab') {
+    const first = sidebar.querySelector('.brand');
+    const boundary = event.shiftKey ? first : navToggle;
+    if (document.activeElement === boundary) {
+      event.preventDefault();
+      (event.shiftKey ? navToggle : first).focus();
+    }
+  }
+  if (event.key === 'Escape') {
     setNavigationOpen(false);
     persistSidebar(false);
     navToggle.focus();
@@ -198,13 +220,31 @@ function discardFrame(entry) {
 }
 function frameIsValid(entry) {
   try {
-    const doc = entry.node.contentDocument;
     const url = new URL(entry.node.contentWindow.location.href);
-    return !!doc?.body && url.origin === location.origin && url.pathname.startsWith(entry.app.url);
+    return url.origin === location.origin && url.pathname.startsWith(entry.app.url);
   } catch {
     return false;
   }
 }
+// A successful HEAD cannot establish the status of the document that actually loaded.
+function documentStatus(frame) {
+  const navigation = frame.contentWindow.performance.getEntriesByType('navigation')[0];
+  if (navigation?.responseStatus) return navigation.responseStatus;
+  const first = navigation?.serverTiming?.[0];
+  return first?.name === 'planhub-document' ? Number(first.description) : 0;
+}
+
+function failureDetail(status) {
+  const descriptions = {
+    401: '当前登录未通过验证，请检查 Windows 登录或联系管理员。',
+    403: '当前账号没有访问权限，请联系管理员。',
+    404: '尚未找到应用页面，请联系负责人完成发布。',
+    502: '业务服务暂不可用，请联系应用负责人。',
+    503: '业务服务暂不可用，请稍后重试。'
+  };
+  return descriptions[status] || `服务返回 HTTP ${status}，请稍后重试。`;
+}
+
 function stopLoading() {
   sequence++;
   controller?.abort();
@@ -271,8 +311,7 @@ async function openApp(app, { reload = false } = {}) {
     const response = await fetch(app.url, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', signal });
     if (ownSequence !== sequence) return;
     if (!response.ok && response.status !== 405 && response.status !== 501) {
-      const description = { 401: '当前登录未通过验证，请检查 Windows 登录或联系管理员。', 403: '当前账号没有访问权限，请联系管理员。', 404: '尚未找到应用页面，请联系负责人完成发布。', 502: '业务服务暂不可用，请联系应用负责人。', 503: '业务服务正在维护，请稍后重试。' };
-      throw new Error(description[response.status] || `服务返回 HTTP ${response.status}，请稍后重试。`);
+      throw new Error(failureDetail(response.status));
     }
     const finalUrl = new URL(response.url);
     if (finalUrl.origin !== location.origin || !finalUrl.pathname.startsWith(app.url)) throw new Error('应用跳转到了约定路径之外，请联系负责人检查认证或路由配置。');
@@ -298,6 +337,11 @@ async function openApp(app, { reload = false } = {}) {
       if (entry.disposed) return;
       if (!frameIsValid(entry)) {
         failed('应用未能显示', '请联系应用负责人检查页面错误、同源地址和 iframe 嵌入设置，再重新加载。');
+        return;
+      }
+      const status = documentStatus(node);
+      if (status >= 400) {
+        failed('暂时无法打开应用', failureDetail(status));
         return;
       }
       entry.ready = true;
@@ -362,6 +406,7 @@ async function boot() {
     renderDirectory();
     $('boot-state').hidden = true;
     navigate();
+    syncDrawer();
   } catch (error) {
     const title = element('h1', '', '工作空间暂时无法加载');
     const hint = element('p', '', location.protocol === 'file:' ? '请通过本地预览服务或 IIS 地址打开门户，不要直接双击 HTML 文件。' : `请检查应用配置后重试。${error.message}`);

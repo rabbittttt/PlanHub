@@ -9,7 +9,7 @@ import {loadAppIntegrations,loadPersistentDataRoot,developmentLogRoot} from './a
 import {readServicePorts} from './service-ports.mjs';
 import {validateConfig,orderedApps} from '../portal/js/config.js';
 import {workspaceId} from './portal-instance.mjs';
-import {probeServiceHealth} from './health-check.mjs';
+import {probeServiceHealth,DEFAULT_HEALTH_TIMEOUT_MS} from './health-check.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const execute=promisify(execFile);
 
@@ -106,7 +106,7 @@ export async function collectDiagnostics({root=ROOT,port,appIds,fetcher=fetch,ru
         for(const item of result.checks)if(!item.ok)result.issues.push('缺少发布文件/目录：'+item.path);
         result.hint='业务报表和生成资源不随 Git 下载；在原项目生成或迁移发布物。路径不同用 config.local/apps.json 覆盖。';
       }else if(binding?.type==='proxy'){
-        result.type='proxy';result.backend={...await probeServiceHealth(binding,{fetcher}),path:binding.healthPath,timeoutMs:binding.healthTimeoutMs??1500};
+        result.type='proxy';result.backend={...await probeServiceHealth(binding,{fetcher}),path:binding.healthPath,timeoutMs:binding.healthTimeoutMs??DEFAULT_HEALTH_TIMEOUT_MS};
         if(!result.backend.ok)result.issues.push('后端健康检查失败：'+(result.backend.reason||'HTTP '+result.backend.status));
         result.dataChecks=[];
         if(result.backend.ok)for(const check of binding.diagnosticChecks||[]){

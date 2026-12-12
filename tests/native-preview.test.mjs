@@ -6,6 +6,7 @@ import net from 'node:net';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {writeVehicleRules} from './vehicle-rule-fixture.mjs';
 import {access,mkdtemp,mkdir,writeFile,readFile,rm,readdir,unlink,cp,realpath} from 'node:fs/promises';
 
 // Keep fixture sockets off the user's fixed 4173 portal port. Exercise the same
@@ -19,7 +20,7 @@ const gatewayFile=path.join(harness,'local-preview-gateway.mjs'),gatewaySource=a
 assert.match(gatewaySource,/export const LOCAL_PREVIEW_PORT=4173;/);
 await writeFile(gatewayFile,gatewaySource.replace('export const LOCAL_PREVIEW_PORT=4173;','export const LOCAL_PREVIEW_PORT='+harnessPort+';'));
 const fromHarness=name=>import(pathToFileURL(path.join(harness,name)).href);
-const {loadNativePlan,runNativePreview,startNativePreview,switchNativePreview,stopNativePreview,freePreviewPort}=await fromHarness('native-preview.mjs');
+const {checkRulesDatabase,loadNativePlan,runNativePreview,startNativePreview,switchNativePreview,stopNativePreview,freePreviewPort}=await fromHarness('native-preview.mjs');
 const {spawnService}=await fromHarness('service-process.mjs');
 const {createPortalInstance,registerPortal,unregisterPortal,probePortal,workspaceId}=await fromHarness('portal-instance.mjs');
 const {createServer}=await fromHarness('dev-server.mjs');
@@ -50,7 +51,11 @@ async function fixture(t,{dynamic=true,staticChild=false}={}){
   const packageRoot=path.join(root,'delivery'),runtimeRoot=path.join(root,'planhub-preview','snapshot-'+'a'.repeat(32));let port=await unusedPort();
   t.after(async()=>{
     const identity=await probePortal(PORT);
-    if(identity&&identity.workspaceId===await workspaceId(runtimeRoot))await stopNativePreview(runtimeRoot);
+    // after() hooks run in registration order. Stop the owned direct or
+    // snapshot worker before removing its working directory and control file.
+    for(const candidate of [runtimeRoot,path.join(root,'planhub-runtime')]){
+      if(identity&&identity.workspaceId===await workspaceId(candidate))await stopNativePreview(candidate);
+    }
     await removeTemporary(root,'planhub-native-test-');
   });
   while(port===PORT)port=await unusedPort();
@@ -137,7 +142,8 @@ test('direct switch keeps an active delivery through validation and confirms the
   const receipt=await readJson(path.join(live,'native-direct.json'));
   assert.ok(receipt.switchSeconds>0);
   await launch(newer);
-  assert.equal((await readJson(path.join(live,'native-direct.json'))).switchSeconds,receipt.switchSeconds);
+  const reconfirmed=await readJson(path.join(live,'native-direct.json'));
+  assert.equal(reconfirmed.switchSeconds,receipt.switchSeconds);
   assert.equal(receipt.packageDirectory,newer);assert.equal(receipt.instanceId,next.instanceId);
   assert.equal(receipt.versions.planhub,'fixture-v2');assert.equal(receipt.mayBeRunning,true);
   assert.equal(await readFile(input,'utf8'),'shared input');assert.deepEqual(await readJson(path.join(live,'config.json')),source);
@@ -146,6 +152,8 @@ test('direct switch keeps an active delivery through validation and confirms the
   await assert.rejects(switchNativePreview(f.packageRoot,live,'DEPT\\user',{timeoutMs:1}),/startup timed out/);
   const interrupted=await readJson(path.join(live,'native-direct.json'));
   assert.equal(interrupted.mayBeRunning,true);assert.equal(interrupted.confirmedAt,undefined);
+  assert.equal(interrupted.pendingPackage,f.packageRoot);
+  assert.deepEqual(interrupted.lastConfirmed,reconfirmed);
   const retried=await launch(newer);assert.notEqual(retried.instanceId,next.instanceId);
   await stopNativePreview(live);
   const foreign=http.createServer((_req,res)=>res.end('not this workbench'));
@@ -155,6 +163,47 @@ test('direct switch keeps an active delivery through validation and confirms the
     assert.equal(await(await fetch(ORIGIN)).text(),'not this workbench');
     assert.equal((await readJson(path.join(live,'native-direct.json'))).instanceId,retried.instanceId);
   }finally{await close(foreign);}
+});
+
+test('direct switch verifies the selected rules database before releasing the previous instance',async t=>{
+  const f=await fixture(t,{dynamic:false}),live=path.join(f.root,'planhub-runtime');
+  await stopOnExit(t,{runtimeRoot:live});
+  const source={...f.config,publicOrigin:'https://planhub.example.org',databaseDirectory:'previous'};
+  delete source.preview;
+  await put(path.join(live,'config.json'),source);
+  await mkdir(path.join(live,'shared'));
+  const launch=root=>switchNativePreview(root,live,'DEPT\\user',{settleMs:100,timeoutMs:15000});
+  await launch(f.packageRoot);
+  const before=await probePortal(PORT);
+  const records=['native-preview.json','native-direct.json','native-ports.json'];
+  const readRecords=()=>Promise.all(records.map(name=>readFile(path.join(live,name))));
+  const original=await readRecords();
+  const candidate=path.join(f.root,'planhub-new');
+  await cp(f.packageRoot,candidate,{recursive:true});
+  await release(candidate,'planhub',{'index.html':'new','config/apps.json':JSON.stringify({groups:[{apps:[{id:'sop',enabled:true}]}]})});
+  await release(candidate,'sop',{'server.py':'# unused','requirements.txt':''},'service');
+  const bindings=await readJson(path.join(candidate,'bindings.json'));
+  bindings.sop={type:'service',port:f.port,healthPath:'/sop/healthz',arguments:['-B','{payload}/server.py','--port','{port}']};
+  await put(path.join(candidate,'bindings.json'),bindings);
+  const files=await hashFiles(candidate);delete files['delivery.json'];
+  await put(path.join(candidate,'delivery.json'),{...f.manifest,files,contractHash:sha(JSON.stringify(runtimeContract(bindings))),
+    versions:{...f.manifest.versions,sop:'fixture-v1'},applications:['planhub','sop']});
+  const db=directory=>path.join(live,directory,'vehicle-config/rules/rules.sqlite3');
+  await mkdir(path.dirname(db('previous')),{recursive:true});
+  writeVehicleRules(db('previous'));
+  await checkRulesDatabase(db('previous'));
+  await mkdir(db('directory'),{recursive:true});
+  await put(db('damaged'),'not a database');
+  for(const databaseDirectory of ['missing','directory','damaged']){
+    await put(path.join(live,'config.json'),{...source,databaseDirectory});
+    await assert.rejects(launch(candidate),error=>error.message.includes('车型规则库')&&error.message.includes(db(databaseDirectory)));
+    const current=await probePortal(PORT);
+    assert.equal(current.pid,before.pid);assert.equal(current.instanceId,before.instanceId);
+    assert.deepEqual(await readRecords(),original);
+    assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
+  }
+  await assert.rejects(access(db('missing')),{code:'ENOENT'});
+  await stopNativePreview(live);
 });
 
 test('shutdown tolerates temporary owner-file denial but rejects persistent denial',async t=>{

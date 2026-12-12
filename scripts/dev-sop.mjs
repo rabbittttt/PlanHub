@@ -9,11 +9,11 @@ import path from 'node:path';
 import net from 'node:net';
 import {parseArgs} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createServer} from './dev-server.mjs';
+import {createServer,drainServer} from './dev-server.mjs';
 import {resolveSopPython} from './sop-python.mjs';
-import {loadAppIntegrations,loadSharedDataRoot,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
+import {isAppEnabled,loadAppIntegrations,loadSharedDataRoot,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {startAppServices,serviceHealthy} from './app-services.mjs';
-import {probePortal,workspaceId,configurationId,createPortalInstance,registerPortal,unregisterPortal} from './portal-instance.mjs';
+import {probePortal,workspaceId,developmentCode,configurationId,createPortalInstance,registerPortal,unregisterPortal} from './portal-instance.mjs';
 import {readServicePorts} from './service-ports.mjs';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -237,7 +237,8 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
   const values=previewOptions(args,{root});
   if(values.help)return null;
   const {port,backendPort}=values;
-  const strict=Boolean(values.snapshot||options.requireSop);
+  const sopEnabled=await isAppEnabled(root,'sop');
+  const strict=sopEnabled&&Boolean(values.snapshot||options.requireSop);
   const existing=await probePortal(port);
   if(existing&&existing.workspaceId!==await workspaceId(root))throw new Error('门户端口属于另一个工作区；请使用自己的端口。');
   if(!existing)await assertPreviewPortsAvailable(port,strict?backendPort:undefined);
@@ -245,13 +246,17 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
   const shared=await loadSharedDataRoot(root,{env:runtimeEnv});
   if(shared)runtimeEnv.SHARED_DATA_ROOT=shared;
   const applications=await loadAppIntegrations(root,{env:runtimeEnv});
-  for(const [id,app] of Object.entries(applications))if(app.type==='proxy'&&[port,backendPort].includes(Number(new URL(app.target).port||80)))throw new Error(id+' 服务端口不能与门户或 SOP 端口相同');
+  for(const [id,app] of Object.entries(applications))if(app.type==='proxy'&&[port,sopEnabled?backendPort:null].includes(Number(new URL(app.target).port||80)))throw new Error(id+' 服务端口不能与门户或 SOP 端口相同');
   const bindings=structuredClone(applications);
+  // Capture the managed apps before they start. A later SOP retry must not
+  // accept source changes made after these processes were started.
+  const code=await developmentCode(bindings);
   async function resolveSop() {
+    if(!sopEnabled)return {configId:await configurationId({port},bindings,null,code)};
     const settings=await resolvePreviewSettings(args,options);
     const python=resolveSopPython({root,sourceRoot:settings.sourceRoot,env:runtimeEnv});
     const userHeader=localSopUserHeader();
-    const configId=await configurationId({...settings,userHeader},bindings,python);
+    const configId=await configurationId({...settings,userHeader},bindings,python,code);
     return {settings,python,userHeader,configId};
   }
   if(existing){
@@ -259,19 +264,21 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
     const {configId}=await resolveSop();
     if(existing.configId!==configId)throw new Error('已有门户使用不同代码版本或配置；请先运行“停止本地门户.cmd”再启动。');
     try {
-      const session=await fetch('http://127.0.0.1:'+port+'/sop/api/session',{signal:AbortSignal.timeout(2000)});
-      await session.arrayBuffer();if(!session.ok)throw new Error('SOP');
+      if(sopEnabled){
+        const session=await fetch('http://127.0.0.1:'+port+'/sop/api/session',{signal:AbortSignal.timeout(2000)});
+        await session.arrayBuffer();if(!session.ok)throw new Error('SOP');
+      }
       for(const [id,app] of Object.entries(applications))if(app.type==='proxy'&&!await serviceHealthy(app))throw new Error(id);
     }catch(error){throw new Error('门户已运行，但后端尚未响应（'+error.message+'）；请运行“停止本地门户.cmd”后重新启动。');}
     console.log('本地门户已在运行，继续使用：http://127.0.0.1:'+port+'/');
     console.log('未重复启动后端；需要停止时运行“停止本地门户.cmd”。');
     return null;
   }
-  const runtime=await createPortalInstance(root,port,crypto.randomUUID());
+  const runtime=await createPortalInstance(root,port,sopEnabled?crypto.randomUUID():(await resolveSop()).configId);
   const secret=crypto.randomBytes(32).toString('hex');
   let userHeader,child,stopApplications,retryTimer,closing=false,sopReady=false;
   const abort=new AbortController();
-  const warnings=[];
+  const diagnostics=new Map();
   let lastWarning='';
   const retryMs=options.sopRetryMs??60000;
   function markSopUnavailable(message) {
@@ -307,30 +314,48 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
       if(strict)throw error;
     }
   }
-  const server=createServer({root,applications,runtime,localPreview:true,sopProxy:{
-    port:backendPort,secret,user:()=>userHeader,available:()=>sopReady
-  }});
+  const sopProxy=sopEnabled?{port:backendPort,secret,user:()=>userHeader,available:()=>sopReady}:null;
+  const server=createServer({root,applications,runtime,localPreview:true,sopProxy});
   Object.defineProperty(runtime.identity,'unavailableApps',{enumerable:true,get:()=>[
-    ...(sopReady?[]:['sop']),...Object.keys(applications).filter(id=>applications[id].startupUnavailable)
+    ...(sopEnabled&&!sopReady?['sop']:[]),...Object.keys(applications).filter(id=>applications[id].startupUnavailable)
   ]});
   server.unavailableAppIds=()=>runtime.identity.unavailableApps;
   for(const app of Object.values(applications))if(app.type==='proxy')app.startupUnavailable=true;
+  runtime.identity.waitForShutdown=true;
+  let appStartup, cleanupResult, interrupted=false, requested=false;
   function cleanup(){
+    if(cleanupResult)return cleanupResult;
     closing=true;
-    abort.abort();
     clearTimeout(retryTimer);
-    stopService(child);
-    stopApplications?.();
+    abort.abort();
+    const apps=stopApplications?stopApplications():appStartup?.then(stop=>stop(),()=>[]);
+    cleanupResult=Promise.all([stopService(child),apps]).then(results=>!results.flat().includes(false));
+    return cleanupResult;
   }
-  function stop(){cleanup();server.close();server.closeAllConnections?.();}
-  runtime.stop=stop;
+  function stop(){
+    closing=true;
+    clearTimeout(retryTimer);
+    // Keep all backends alive until the last accepted response has drained.
+    return drainServer(server,{timeoutMs:options.drainTimeoutMs,onTimeout:()=>{
+      interrupted=true;
+      console.warn('等待请求完成超时，已中断连接。重试前请先核对保存结果。');
+    }});
+  }
+  runtime.stop=()=>{requested=true;return stop();};
   process.once('exit',cleanup);
-  server.once('close',()=>{
-    cleanup();
+  server.once('close',async()=>{
     process.removeListener('exit',cleanup);
     process.removeListener('SIGINT',stop);
     process.removeListener('SIGTERM',stop);
-    void unregisterPortal(root,runtime);
+    const stopped=await cleanup();
+    if(requested&&(interrupted||!stopped)){
+      // The stop command consumes this final status instead of reporting a clean stop.
+      runtime.identity.shutdownIssue={interrupted,backendsPending:!stopped};
+      try{await registerPortal(root,runtime);}
+      catch(error){console.error('无法保存停止结果：'+error.message);}
+      return;
+    }
+    await unregisterPortal(root,runtime);
   });
   try{
     await new Promise((resolve,reject)=>{
@@ -338,22 +363,28 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
       server.listen(port,'127.0.0.1',()=>{server.removeListener('error',reject);resolve();});
     });
     console.log(`本地门户：http://127.0.0.1:${port}/`);
-    process.once('SIGINT',stop);process.once('SIGTERM',stop);
+    process.on('SIGINT',stop);process.on('SIGTERM',stop);
     // Finish ownership registration for both branches even if a strict snapshot fails.
     await registerPortal(root,runtime);
-    const results=await Promise.allSettled([launchSop(),startAppServices(applications,{root,env:runtimeEnv,signal:abort.signal}).then(stop=>{
-      stopApplications=stop;
-      if(closing)stop();
-    })]);
+    appStartup=startAppServices(applications,{root,env:runtimeEnv,signal:abort.signal});
+    const results=await Promise.allSettled([sopEnabled?launchSop():null,appStartup]);
+    if(results[1].status==='fulfilled')stopApplications=results[1].value;
     for(const result of results)if(result.status==='rejected')throw result.reason;
     if(closing)throw new Error('门户启动已取消');
-    if(lastWarning)warnings.push(lastWarning);
-    warnings.push(...stopApplications.failures);
-    server.startupWarnings=warnings;
+    // Preserve app IDs end to end. A child can exit or recover while
+    // diagnostics run, so build the summary from current state.
+    server.startupDiagnostics=diagnostics;
+    server.warningsById=()=>{
+      const issues=stopApplications.failuresById;
+      if(lastWarning)issues.set('sop',lastWarning);
+      for(const [id,detail] of diagnostics)if(issues.has(id))issues.set(id,issues.get(id)+'\n'+detail);
+      return issues;
+    };
+    Object.defineProperty(server,'startupWarnings',{get:()=>[...server.warningsById().values()]});
   }catch(error){
-    cleanup();
-    if(server.listening)await new Promise(resolve=>server.close(resolve));
+    if(server.listening||closing)await stop();
     else process.removeListener('exit',cleanup);
+    await cleanup();
     throw error;
   }
   console.log('当前为本机入口，代理身份不代表 Windows 域认证。Ctrl+C 停止。');

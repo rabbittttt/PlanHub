@@ -1,7 +1,7 @@
 // Portal-owned integration metadata only; child source and responses remain unchanged.
 import {lstat,readFile} from 'node:fs/promises';
 import path from 'node:path';
-import {HEALTH_PATH,STOP_PATH} from './portal-instance.mjs';
+import {HEALTH_PATH,STOP_PATH,validateVersionFiles} from './portal-instance.mjs';
 import {readServicePorts} from './service-ports.mjs';
 
 export const STATIC_MIME_TYPES = Object.freeze({
@@ -64,6 +64,17 @@ export async function loadSharedDataRoot(root,{env=process.env}={}) {
   const local=await json(path.join(root,'config.local/apps.json'),{});
   return resolveSharedDataRoot(root,defaults,local,env);
 }
+function enabledIds(registry) {
+  // Standalone integration fixtures may not have a portal registry.
+  if (registry.groups === undefined) return null;
+  return new Set(registry.groups.flatMap(group => group.apps).filter(app => app.enabled === true).map(app => app.id));
+}
+
+export async function isAppEnabled(root, id) {
+  const registry = await json(path.join(root,'portal/config/apps.json'), {});
+  return enabledIds(registry)?.has(id) ?? true;
+}
+
 export async function loadAppIntegrations(root,{env=process.env}={}) {
   const defaults=await json(path.join(root,'integration/apps.json'),{applications:{}});
   const local=await json(path.join(root,'config.local/apps.json'),{applications:{}});
@@ -72,20 +83,24 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
   const sharedDataRoot=resolveSharedDataRoot(root,defaults,local,env);
   if(!defaults.applications||!local.applications)throw new Error('应用接入配置必须包含 applications');
   const persistentRoot=await loadPersistentDataRoot(root,{env});
+  const registry=await json(path.join(root,'portal/config/apps.json'),{});
+  const enabled=enabledIds(registry);
   const result={}; const routes=new Set();
   const published=Object.values(defaults.applications).some(app=>app.useReleaseContract)
     ? await json(path.join(root,'deploy/docker/bindings.json'),{}) : {};
   for(const [id,app] of Object.entries(defaults.applications)){
-    if(!app.useReleaseContract)continue;
+    if((enabled&&!enabled.has(id))||!app.useReleaseContract)continue;
     const contract=published[id];
     const healthKeys=contract?.healthKeys??Object.keys(contract?.healthExpected??{});
     if(contract?.type!=='service'||(!contract.healthText&&!healthKeys.length))
       throw new Error('缺少应用发布健康契约：'+id);
     Object.assign(app,{stripPrefix:contract.stripPrefix,healthPath:contract.healthPath,
-      healthText:contract.healthText,healthExpected:contract.healthExpected,healthKeys});
+      healthText:contract.healthText,healthTextMode:contract.healthTextMode,healthExpected:contract.healthExpected,healthKeys});
+    if(contract.healthTimeoutMs!==undefined)app.healthTimeoutMs=contract.healthTimeoutMs;
   }
   for(const id of new Set([...Object.keys(defaults.applications),...Object.keys(local.applications)])) {
     if(!/^[a-z][a-z0-9-]*$/.test(id)||['sop','api','assets','config','css','js','home','data','scripts','services','deploy','logs','tests'].includes(id))throw new Error('无效或保留的接入 ID: '+id);
+    if(enabled&&!enabled.has(id))continue;
     const override=local.applications[id];
     const app={...defaults.applications[id],...override};
     if(override&&!Object.hasOwn(override,'healthExpected')&&(override.healthText||
@@ -133,6 +148,7 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
       const textMode=typeof app.healthText==='string'&&app.healthText.trim().length>0&&app.healthText.length<=200;
       if(app.healthExpected!==undefined&&(!app.healthExpected||Array.isArray(app.healthExpected)||typeof app.healthExpected!=='object'||!app.healthKeys.length||!Object.entries(app.healthExpected).every(([key,value])=>key.trim()&&['string','boolean','number'].includes(typeof value)&&(typeof value!=='number'||Number.isFinite(value)))))throw new Error('健康检查期望值须为 JSON 标量对象: '+id);
       if(app.healthExpected)app.healthExpected=Object.fromEntries(Object.entries(app.healthExpected).map(([key,value])=>[key,typeof value==='string'?expandServiceValue(value,bindings):value]));
+      if(app.healthTextMode!==undefined&&!['exact','contains'].includes(app.healthTextMode))throw new Error('健康文本匹配方式须为 exact 或 contains: '+id);
       if(Boolean(app.healthKeys.length)===Boolean(textMode))throw new Error('健康检查须选择 JSON 字段或固定页面标记之一: '+id);
       if(app.healthTimeoutMs!==undefined&&(!Number.isInteger(app.healthTimeoutMs)||app.healthTimeoutMs<1000||app.healthTimeoutMs>10000))throw new Error('健康检查超时必须为1000–10000毫秒: '+id);
       if(!fixedProbePath(app.healthPath))throw new Error('健康检查路径必须为固定站内路径，如 /healthz 或 /api/health: '+id);
@@ -143,6 +159,7 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
       for(const route of app.rootRoutes){if(routes.has(route))throw new Error('根接口路由冲突: '+route);routes.add(route);}
       if(app.start){
         if(typeof app.start.cwd!=='string'||typeof app.start.command!=='string'||!Array.isArray(app.start.args)||!app.start.args.every(a=>typeof a==='string'))throw new Error('无效独立服务启动参数: '+id);
+        validateVersionFiles(id,app.start.versionFiles);
         if(app.start.env!==undefined){
           if(!app.start.env||typeof app.start.env!=='object'||Array.isArray(app.start.env))throw new Error('环境变量须为字符串键值对象: '+id);
           const keys=new Set();
@@ -173,7 +190,6 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
     } else throw new Error('未知接入类型: '+id);
     result[id]=app;
   }
-  const registry=await json(path.join(root,'portal/config/apps.json'),{});
   if([HEALTH_PATH,STOP_PATH].includes(registry.platform?.identityEndpoint))throw new Error('门户管理接口不能用作身份接口');
   if(routes.has(registry.platform?.identityEndpoint))throw new Error('业务根接口与门户身份接口冲突');
   return result;

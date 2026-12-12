@@ -17,14 +17,31 @@ export function proxyRequest(request,response,app,upstreamPath,send) {
   return forwardRequest(request,response,{hostname:target.hostname,port:target.port||80,path:upstreamPath,headers},send);
 }
 
+// Older browsers without Navigation Timing responseStatus read our first metric.
+// A second loopback preview hop may have already attached the same status.
+export function frameTiming(request,status,previous) {
+  if(request.method!=='GET'||request.headers['sec-fetch-dest']!=='iframe')return previous;
+  const metric='planhub-document;desc="'+status+'"';
+  if(!previous)return metric;
+  return previous.split(',',1)[0]===metric?previous:metric+', '+previous;
+}
+
 export function forwardRequest(request,response,options,send,responseHeaders=headersWithoutHop) {
   const upstream=http.request({...options,method:request.method},incoming=>{
-    response.writeHead(incoming.statusCode,responseHeaders(incoming.headers));
+    const headers=responseHeaders(incoming.headers);
+    const timing=frameTiming(request,incoming.statusCode,headers['server-timing']);
+    if(timing)headers['server-timing']=timing;
+    response.writeHead(incoming.statusCode,headers);
     incoming.on('error',()=>response.destroy());
     incoming.pipe(response);
   });
   upstream.setTimeout(PROXY_IDLE_TIMEOUT_MS,()=>upstream.destroy(new Error('Independent service timeout')));
-  upstream.on('error',()=>{if(!response.headersSent)send(502,'Independent application unavailable; start its service or check integration configuration');else response.destroy();});
+  upstream.on('error',()=>{
+    if(response.headersSent){response.destroy();return;}
+    const timing=frameTiming(request,502);
+    if(timing)response.setHeader('Server-Timing',timing);
+    send(502,'Independent application unavailable; start its service or check integration configuration');
+  });
   request.on('aborted',()=>upstream.destroy());
   response.on('close',()=>{if(!response.writableEnded)upstream.destroy();});
   request.pipe(upstream);

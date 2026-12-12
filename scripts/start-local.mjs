@@ -25,7 +25,7 @@ export async function startLocal(args=process.argv.slice(2),options={}) {
         const data=app.dataChecks?.map(probe=>probe.name+' '+status(probe)).join('、');
         const summary=`${app.name}：页面 ${status(app.page)}；后端 ${status(app.backend)}；数据 ${data||'未探测'}`+
           (app.latestLog?'；最近日志 '+app.latestLog.path:'');
-        console.warn(summary);server.startupWarnings.push(summary);
+        console.warn(summary);server.startupDiagnostics.set(app.id,summary);
       }
     }catch(error){console.warn('诊断未完成：'+error.message);}
   }

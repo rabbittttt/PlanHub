@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import http from 'node:http';
+import {setTimeout as delay} from 'node:timers/promises';
+import {stopPortal} from '../scripts/portal-instance.mjs';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -83,4 +86,100 @@ test('a missing SOP leaves the workspace and a separately mounted page available
   assert.equal((await fetch(origin+'/sop/')).status,503);
   assert.deepEqual((await fetch(origin+'/api/portal/health').then(r=>r.json())).unavailableApps,['sop']);
   assert.match(server.startupWarnings.join(' '),/absent/);
+});
+
+// Run only test-owned HTTP fixtures. No sibling SOP source or persistent data.
+async function fixturePortal(t,apps,options={}){
+  const root=await mkdtemp(path.join(os.tmpdir(),'planhub-lifecycle-'));
+  const allocated=await Promise.all([listener(),listener()]);
+  const [port,backend]=allocated.map(server=>server.address().port);
+  await Promise.all(allocated.map(close));
+  const args=['--port',String(port),'--backend-port',String(backend)];
+  let server;
+  t.after(async()=>{
+    if(server?.listening)await stopPortal(root,port);
+    const resolved=await realpath(root);
+    assert.equal(path.dirname(resolved),await realpath(os.tmpdir()));
+    assert.ok(path.basename(resolved).startsWith('planhub-lifecycle-'));
+    await rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  });
+  for(const dir of ['portal/config','integration'])await mkdir(path.join(root,dir),{recursive:true});
+  const entries=Object.keys(apps).map(id=>({id,enabled:true}));
+  await writeFile(path.join(root,'portal/config/apps.json'),JSON.stringify({groups:[{apps:[...entries,{id:'sop',enabled:false}]}]}));
+  await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({applications:apps,dataRoot:'./data'}));
+  const config={root,...options,env:{PLANHUB_DATA_ROOT:'./data'}};
+  server=await runPreview(args,config);
+  return {root,server,port,origin:'http://127.0.0.1:'+port,reuse:()=>runPreview(args,config)};
+}
+
+async function external(t,respond){
+  const upstream=http.createServer(respond);
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{upstream.closeAllConnections();return close(upstream);});
+  return {type:'proxy',target:'http://127.0.0.1:'+upstream.address().port,stripPrefix:true,rootRoutes:[],
+    healthPath:'/health',healthKeys:['id'],healthExpected:{id:'fixture'},start:null};
+}
+
+test('external identity is checked again after initial failure and a disabled SOP has no startup or reuse dependency',{timeout:15000},async t=>{
+  let identity='wrong',forwarded=0;
+  const app=await external(t,(req,res)=>{
+    if(req.url==='/health')return res.end(JSON.stringify({id:identity}));
+    forwarded++;
+    res.end('ready');
+  });
+  const f=await fixturePortal(t,{external:app});
+  assert.deepEqual(f.server.unavailableAppIds(),['external']);
+  assert.equal((await fetch(f.origin+'/sop/')).status,404);
+  identity='fixture';
+  assert.equal(await fetch(f.origin+'/external/').then(r=>r.text()),'ready');
+  assert.deepEqual(f.server.unavailableAppIds(),[]);
+  assert.equal(await f.reuse(),null);
+  identity='wrong';
+  assert.equal((await fetch(f.origin+'/external/save',{method:'POST',body:'test'})).status,503);
+  assert.equal(forwarded,1);
+  assert.deepEqual(f.server.unavailableAppIds(),['external']);
+});
+
+test('a development stop closes the listener first and lets accepted saves and downloads finish',{timeout:15000},async t=>{
+  const requests=[];
+  let markBoth;
+  const accepted=new Promise(resolve=>{markBoth=resolve;});
+  const app=await external(t,(req,res)=>{
+    if(req.url==='/health')return res.end('{"id":"fixture"}');
+    requests.push(res);
+    if(requests.length===2)markBoth();
+  });
+  const f=await fixturePortal(t,{external:app},{drainTimeoutMs:5000});
+  const origin=f.origin+'/external/';
+  const saves=Promise.all([fetch(origin+'save',{method:'POST',body:'test'}),fetch(origin+'download')])
+    .then(results=>Promise.all(results.map(r=>r.text())));
+  saves.catch(()=>{});
+  const timeout=AbortSignal.timeout(4000);
+  await Promise.race([accepted,new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(Error('No accepted requests'))))]);
+  const stopping=stopPortal(f.root,f.port);
+  try{
+    while(f.server.listening){timeout.throwIfAborted();await delay(20);}
+    await assert.rejects(fetch(origin,{signal:AbortSignal.timeout(1000)}));
+    for(const response of requests)response.end('complete');
+    assert.deepEqual(await saves,['complete','complete']);
+  }finally{
+    for(const response of requests)response.end();
+    await stopping;
+  }
+  assert.equal(await fetch(app.target+'/health').then(r=>r.status),200);
+});
+
+test('the stop command reports interrupted saves instead of acknowledging a clean shutdown',{timeout:12000},async t=>{
+  let confirm;
+  const accepted=new Promise(resolve=>{confirm=resolve;});
+  const app=await external(t,(req,res)=>{
+    if(req.url==='/health')return res.end('{"id":"fixture"}');
+    confirm();
+  });
+  const f=await fixturePortal(t,{external:app},{drainTimeoutMs:200});
+  const save=fetch(f.origin+'/external/save',{method:'POST',body:'test',signal:AbortSignal.timeout(5000)}).catch(e=>e);
+  await accepted;
+  await assert.rejects(stopPortal(f.root,f.port),/重试前请核对保存结果/);
+  assert.ok((await save) instanceof Error);
+  assert.equal(f.server.listening,false);
 });

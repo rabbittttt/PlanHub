@@ -60,6 +60,26 @@ test('configuration identity changes with the backend, source paths, data modes 
  assert.notEqual(await configurationId(settings,applications,'python'),baseline);
 });
 
+
+test('managed launch files and declared version files invalidate reuse without scanning unrelated files',async t=>{
+ const cwd=await fixture(t);
+ const start={cwd,command:'python',args:['-B','server.py','--port','8080'],versionFiles:['config/logic.py']};
+ const apps={sample:{type:'proxy',start},remote:{type:'proxy',start:null}};
+ await mkdir(path.join(cwd,'config'));
+ const write=(name,text)=>writeFile(path.join(cwd,name),text);
+ await write('server.py','v1');await write('config/logic.py','same');
+ const fingerprint=()=>configurationId({port:9090},apps,null);
+ const original=await fingerprint();
+ await write('README.md','v2');
+ assert.equal(await fingerprint(),original);
+ await write('server.py','v2');
+ assert.notEqual(await fingerprint(),original);
+ await write('server.py','v1');await write('config/logic.py','next');
+ assert.notEqual(await fingerprint(),original);
+ start.versionFiles=['../outside.py'];
+ await assert.rejects(fingerprint(),/versionFiles/);
+});
+
 test('a static-only preview cannot be mistaken for a full portal instance',async t=>{
  const root=await fixture(t),server=createServer({root});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));assert.equal(await probePortal(server.address().port),null);
 });

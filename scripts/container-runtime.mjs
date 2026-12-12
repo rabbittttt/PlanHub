@@ -6,7 +6,9 @@ import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
 import {mirrorContainerLog} from './service-process.mjs';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {createServer} from './dev-server.mjs';
+import {createServer,drainServer} from './dev-server.mjs';
+import {Readable} from 'node:stream';
+import {probeServiceHealth} from './health-check.mjs';
 import {readRelease} from './release-validation.mjs';
 import {validatePreviewConfig,startLocalPreviewPortal} from './local-preview-gateway.mjs';
 
@@ -76,22 +78,23 @@ export async function checkService(id,binding,config){
   const headers={Host:new URL(config.publicOrigin).host};
   if(id==='sop')Object.assign(headers,{'X-SOP-Proxy-Key':config.sopSecret,'X-SOP-User':'health@planhub'});
   if(id==='planhub')Object.assign(headers,{'X-PlanHub-Key':config.proxySecret,'X-PlanHub-User':'health@planhub'});
-  const body=await new Promise((resolve,reject)=>{
-    const request=http.request({host:'127.0.0.1',port:binding.port,path:binding.healthPath,method:binding.type==='service'?'GET':'HEAD',headers},response=>{
-      let text='';response.setEncoding('utf8');response.on('error',reject);
-      response.on('data',chunk=>{text+=chunk;if(text.length>65536)request.destroy(new Error('Health response too large'));});
-      response.on('end',()=>{if(response.statusCode!==200)return reject(new Error(`${id}: HTTP ${response.statusCode}`));try{resolve(binding.type==='service'&&!binding.healthText?JSON.parse(text):text);}catch(error){reject(error);}});
+  // Keep the public Host header on the loopback request, including in Windows preview.
+  const fetcher=(url,{method,signal})=>new Promise((resolve,reject)=>{
+    const request=http.request(url,{headers,method,signal},response=>{
+      resolve({status:response.statusCode,body:Readable.toWeb(response)});
     });
-    request.setTimeout(4000,()=>request.destroy(new Error('Health timeout')));request.on('error',reject);request.end();
+    request.on('error',reject);
+    request.end();
   });
-  if(binding.type==='service'){
-    if(binding.healthText){
-      if(!body.includes(binding.healthText))throw new Error(id+': health text mismatch');
-      return;
-    }
-    if(!body||typeof body!=='object'||!(binding.healthKeys??[]).every(key=>Object.hasOwn(body,key)))throw new Error(id+': health fields mismatch');
-    const expected=containerSpec(id,binding,config).healthExpected;
-    if(!Object.entries(expected).every(([k,v])=>Object.is(body[k],v)))throw new Error(id+': health identity mismatch');
+  const head=binding.type!=='service';
+  const result=await probeServiceHealth({
+    ...binding,target:'http://127.0.0.1:'+binding.port,
+    healthExpected:head||binding.healthText?undefined:containerSpec(id,binding,config).healthExpected
+  },{fetcher,head});
+  if(!result.ok){
+    const reason=result.reason==='HTTP_ERROR'?'HTTP '+result.status:
+      ['MISSING_HEALTH_KEYS','SERVICE_IDENTITY_MISMATCH'].includes(result.reason)?'health identity mismatch':result.reason;
+    throw new Error(id+': '+reason);
   }
 }
 export function createContainerPortal(payload,bindings,config,{root='/runtime',runtime}={}){
@@ -127,7 +130,9 @@ export async function runContainer(id,{appRoot='/app',runtime='/runtime'}={}){
     let server=id==='planhub'?createContainerPortal(release.payload,bindings,config):createServer({root:runtime,portalRoot:release.payload,applications:{}});
     if(id==='planhub'&&Object.hasOwn(config,'preview'))server=await startLocalPreviewPortal(server,config,{port:binding.port});
     else await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(binding.port,id==='planhub'?'0.0.0.0':'127.0.0.1',resolve);});
-    const stop=()=>{server.close();server.closeAllConnections();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
+    const stop=()=>{void drainServer(server);};
+    process.on('SIGTERM',stop);process.on('SIGINT',stop);
+    server.once('close',()=>{process.off('SIGTERM',stop);process.off('SIGINT',stop);});
     return server;
   }
   const spec=containerSpec(id,binding,config,{runtime,payload:release.payload,vehicleBinding:bindings['vehicle-config']});

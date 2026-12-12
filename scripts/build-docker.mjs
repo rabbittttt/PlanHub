@@ -2,6 +2,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
+import {DEFAULT_HEALTH_TIMEOUT_MS} from './health-check.mjs';
 export {hashFile} from './delivery-validation.mjs';
 const digest=value=>crypto.createHash('sha256').update(value).digest('hex');
 
@@ -26,7 +27,11 @@ export async function createDockerMaterials(releases,output,{bindings,moduleName
     source+=`COPY releases/${id} ./release\n`+launcherCopy+'COPY bindings.json ./bindings.json\nCMD '+JSON.stringify(['node','/app/launcher/container-runtime.mjs','serve',id])+'\n';
     const fingerprint=digest(JSON.stringify(release.manifest)+runtimeHash+source),tag=`planhub/${id}:${fingerprint.slice(0,32)}`;
     images[id]={tag,fingerprint,dockerfile:`docker/${id}.Dockerfile`};await writeFile(path.join(output,images[id].dockerfile),source);
-    services[id]={image:tag,pull_policy:'never',platform:'linux/amd64',init:true,restart:'unless-stopped',read_only:true,tmpfs:['/tmp'],network_mode:'service:network',depends_on:{network:{condition:'service_started'}},labels:{'planhub.runtime':'${PLANHUB_RUNTIME}'},volumes:[{type:'bind',source:'${PLANHUB_RUNTIME}',target:'/runtime',bind:{create_host_path:false}}],stop_grace_period:'45s',healthcheck:{test:['CMD','node','/app/launcher/container-runtime.mjs','check',id],interval:'10s',timeout:'5s',retries:12,start_period:'30s'},logging:{driver:'json-file',options:{'max-size':'10m','max-file':'3'}}};
+    services[id]={image:tag,pull_policy:'never',platform:'linux/amd64',init:true,restart:'unless-stopped',read_only:true,tmpfs:['/tmp'],network_mode:'service:network',depends_on:{network:{condition:'service_started'}},labels:{'planhub.runtime':'${PLANHUB_RUNTIME}'},volumes:[{type:'bind',source:'${PLANHUB_RUNTIME}',target:'/runtime',bind:{create_host_path:false}}],stop_grace_period:'45s',healthcheck:{test:['CMD','node','/app/launcher/container-runtime.mjs','check',id],interval:'10s',timeout:Math.max(5,Math.ceil((bindings[id].healthTimeoutMs??DEFAULT_HEALTH_TIMEOUT_MS)/1000)+1)+'s',retries:12,start_period:'30s'},logging:{driver:'json-file',options:{'max-size':'10m','max-file':'3'}}};
+  }
+  // Compose stops dependants first. Keep backends available while the portal drains requests.
+  for(const id of Object.keys(releases)){
+    if(id!=='planhub')services.planhub.depends_on[id]={condition:'service_started'};
   }
   await writeFile(path.join(output,'compose.json'),JSON.stringify({name:'planhub',services},null,2)+'\n');
   // Only verified release payloads and Linux launcher modules enter a build context.

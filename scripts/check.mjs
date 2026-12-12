@@ -14,8 +14,11 @@ export async function validateWorkspace(root = ROOT) {
   const warnings = [];
   const applications = await loadAppIntegrations(root);
   for (const app of config.apps.filter(app => app.status === 'ready')) {
+    if (app.url !== `/${app.id}/`) throw new Error(`应用 ${app.id} 的地址与门户挂载不一致`);
+    if (app.id !== 'sop' && !Object.hasOwn(applications, app.id)) {
+      throw new Error(`应用 ${app.id} 标记 ready，但缺少接入映射。请检查 integration/apps.json 或 config.local/apps.json。`);
+    }
     if (applications[app.id]?.type === 'static') {
-      if (app.url !== `/${app.id}/`) throw new Error(`静态应用 ${app.id} 的地址与本地/IIS 挂载不一致`);
       const filename = path.join(applications[app.id].root, applications[app.id].entry);
       let info;
       try { info = await stat(filename); } catch { throw new Error(`应用 ${app.id} 标记 ready，但缺少接入配置指定的发布 HTML`); }

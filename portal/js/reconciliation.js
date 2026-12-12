@@ -10,6 +10,7 @@ export function createReconciliationPanel(panel, sop) {
   const toggle = find('[aria-expanded]');
   const retry = find('.reconciliation-retry');
   let request, rows = [], expanded = false, loadedAccount = null;
+  let loadingAccount = null, lastRead = '';
 
   function setStatus(text, tone = 'neutral') {
     status.textContent = text;
@@ -57,6 +58,7 @@ export function createReconciliationPanel(panel, sop) {
     rows = [];
     expanded = false;
     loadedAccount = null;
+    lastRead = '';
     renderRows();
     setStatus('');
     batch.textContent = '';
@@ -71,6 +73,9 @@ export function createReconciliationPanel(panel, sop) {
   }
 
   async function refresh() {
+    const identity = window.planHubFrameAccount.current;
+    const accountKey = identity ? JSON.stringify(identity) : null;
+    if (request && accountKey === loadingAccount) return;
     request?.abort();
     request = null;
     if (sop?.status !== 'ready') {
@@ -78,8 +83,6 @@ export function createReconciliationPanel(panel, sop) {
       setStatus('SOP管理暂不可用', 'neutral');
       return;
     }
-    const identity = window.planHubFrameAccount.current;
-    const accountKey = identity ? JSON.stringify(identity) : null;
     if (!identity) {
       clearDisplay();
       setStatus('等待门户账号', 'neutral');
@@ -94,6 +97,7 @@ export function createReconciliationPanel(panel, sop) {
     }
     const controller = new AbortController();
     request = controller;
+    loadingAccount = accountKey;
     try {
       const options = {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
@@ -130,6 +134,10 @@ export function createReconciliationPanel(panel, sop) {
       });
       if (accountChanged) expanded = false;
       loadedAccount = accountKey;
+      lastRead = new Date().toLocaleString('zh-CN', {
+        timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      });
       batch.textContent = week + ' 周报' + (months.length ? ' · 对账月份 ' + months.join('、') : '');
       renderRows();
       if (rows.length) setStatus(`${rows.length} 项异常`, 'warn');
@@ -144,8 +152,13 @@ export function createReconciliationPanel(panel, sop) {
     } catch {
       if (request !== controller) return;
       if (accountChanged) clearDisplay();
-      setStatus('暂时无法读取核对结果', 'error');
+      setStatus(lastRead ? `更新失败，显示 ${lastRead} 读取的结果` : '暂时无法读取核对结果', 'error');
       retry.hidden = false;
+    } finally {
+      if (request === controller) {
+        request = null;
+        loadingAccount = null;
+      }
     }
   }
 

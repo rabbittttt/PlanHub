@@ -113,6 +113,7 @@
       "SHARED_DATA_ROOT": "{shared}"
     },
     "stripPrefix": true,
+    "healthTimeoutMs": 5000,
     "healthExpected": {
       "ok": true,
       "app": "quicklook"

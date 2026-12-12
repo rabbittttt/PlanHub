@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rename,rm,symlink} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rename,rm,symlink,realpath} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -11,7 +11,12 @@ import {orderedApps,validateConfig} from '../portal/js/config.js';
 
 async function fixture(t){
   const base=await mkdtemp(path.join(os.tmpdir(),'portal-integration-'));
-  t.after(()=>rm(base,{recursive:true,force:true}));
+  t.after(async()=>{
+    const resolved=await realpath(base);
+    assert.equal(path.dirname(resolved),await realpath(os.tmpdir()));
+    assert.ok(path.basename(resolved).startsWith('portal-integration-'));
+    await rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  });
   const root=path.join(base,'workspace','portal');
   for(const dir of ['integration','config.local','portal/config'])await mkdir(path.join(root,dir),{recursive:true});
   const release=path.join(root,'../forecast/output_file');
@@ -275,7 +280,7 @@ test('the port registry drives proxy targets and service tokens while local nume
   await assert.rejects(loadAppIntegrations(f.root),/integration\/ports.json/);
 });
 
-test('a template-launched fixture listens on the portal target and keeps its public prefix in the proxy',async t=>{
+test('a template-launched fixture listens on the portal target and keeps its public prefix in the proxy',{timeout:20000},async t=>{
   const f=await fixture(t);
   const {startAppServices}=await import('../scripts/app-services.mjs');
   const net=await import('node:net');
@@ -302,7 +307,10 @@ test('a template-launched fixture listens on the portal target and keeps its pub
     const body=await (await fetch(origin+'/service/api/new-page')).json();
     assert.deepEqual(body,{app:'fixture',prefix:'/service/',port:String(port),path:'/api/new-page'});
   }finally{
-    stop();await new Promise(r=>setTimeout(r,200));
+    assert.deepEqual(await stop(),[true]);
+    const released=net.createServer();
+    await new Promise((resolve,reject)=>{released.once('error',reject);released.listen(port,'127.0.0.1',resolve);});
+    await new Promise(resolve=>released.close(resolve));
   }
 });
 

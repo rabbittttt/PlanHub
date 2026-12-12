@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata as metadata
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -23,21 +24,13 @@ import sysconfig
 import tempfile
 import zipfile
 
-try:
-    from packaging.requirements import Requirement
-    from packaging.specifiers import SpecifierSet
-    from packaging.utils import canonicalize_name
-except ImportError:
-    try:
-        from pip._vendor.packaging.requirements import Requirement
-        from pip._vendor.packaging.specifiers import SpecifierSet
-        from pip._vendor.packaging.utils import canonicalize_name
-    except ImportError:
-        raise SystemExit("Build Python needs packaging (or pip) to verify installed dependency versions")
-
-
-class RuntimePackageError(Exception):
-    pass
+# Isolated Python (-I / python._pth) does not add the launcher directory to sys.path.
+_spec = importlib.util.spec_from_file_location("runtime_requirements", Path(__file__).with_name("runtime_requirements.py"))
+_deps = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_deps)
+Requirement = _deps.Requirement
+RuntimePackageError = _deps.RequirementError
+resolve_distributions = _deps.resolve_distributions
 
 
 STDLIB_PROBE = {"asyncio", "bz2", "ctypes", "decimal", "hashlib", "http.server", "lzma", "sqlite3", "ssl", "uuid", "zoneinfo"}
@@ -111,68 +104,9 @@ def no_link(path: Path) -> None:
 
 
 def requirements_from_files(files: list[Path]) -> list[Requirement]:
-    requirements = []
     for file in files:
         no_link(file)
-        continuation = ""
-        for line in file.read_text(encoding="utf-8-sig").splitlines():
-            text = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
-            if not text or text.startswith("#"):
-                continue
-            if text.endswith("\\"):
-                continuation += text[:-1] + " "
-                continue
-            text = continuation + text
-            continuation = ""
-            try:
-                requirement = Requirement(text)
-            except Exception as error:
-                raise RuntimePackageError(f"Unsupported requirement in {file.name}: {text}") from error
-            if requirement.url:
-                raise RuntimePackageError(f"URL requirements are not portable: {requirement.name}")
-            if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
-                requirements.append(requirement)
-        if continuation:
-            raise RuntimePackageError(f"Unfinished requirement line in {file.name}")
-    return requirements
-
-
-def resolve_distributions(requirements: list[Requirement], lookup=metadata.distribution):
-    """Resolve installed versions, markers and extras without contacting an index."""
-    selected = {}
-    extras = {}
-    processed = {}
-    pending = list(requirements)
-    while pending:
-        requirement = pending.pop()
-        name = canonicalize_name(requirement.name)
-        if requirement.url:
-            raise RuntimePackageError(f"URL dependency is not portable: {name}")
-        if name not in selected:
-            try:
-                selected[name] = lookup(name)
-            except metadata.PackageNotFoundError as error:
-                raise RuntimePackageError(f"Build Python is missing dependency: {name}") from error
-        distribution = selected[name]
-        if not requirement.specifier.contains(distribution.version, prereleases=True):
-            raise RuntimePackageError(f"Build Python has {name} {distribution.version}; required {requirement.specifier}")
-        python_rule = distribution.metadata.get("Requires-Python")
-        if python_rule and not SpecifierSet(python_rule).contains(platform.python_version(), prereleases=True):
-            raise RuntimePackageError(f"{name} does not support the build Python version")
-        requested = {canonicalize_name(extra) for extra in requirement.extras}
-        available = {canonicalize_name(extra) for extra in distribution.metadata.get_all("Provides-Extra", [])}
-        if not requested <= available:
-            raise RuntimePackageError(f"Installed {name} does not provide extras: {', '.join(sorted(requested - available))}")
-        extras.setdefault(name, set()).update(requested)
-        context = frozenset(extras[name])
-        if processed.get(name) == context:
-            continue
-        processed[name] = context
-        for declaration in distribution.requires or []:
-            dependency = Requirement(declaration)
-            if dependency.marker is None or any(dependency.marker.evaluate({"extra": extra}) for extra in {"", *context}):
-                pending.append(dependency)
-    return selected
+    return _deps.requirements_from_files(files)
 
 
 def safe_relative(relative: PurePosixPath) -> bool:

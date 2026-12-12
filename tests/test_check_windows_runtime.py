@@ -40,6 +40,42 @@ class RuntimeCompatibilityTest(unittest.TestCase):
                 with self.assertRaisesRegex(runtime.RuntimeCompatibilityError, "bootstrap"):
                     runtime.check_runtime(root)
 
+    def test_packager_and_preview_share_the_same_offline_rules(self):
+        spec = importlib.util.spec_from_file_location("packager", SCRIPT.with_name("package-windows-runtime.py"))
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        packages = {
+            "report": Distribution("1.1", requires=["table[excel]", "report"], extras=[]),
+            "table": Distribution("2.0", requires=["reader; extra == 'excel'"], extras=["excel"]),
+            "reader": Distribution("3.0"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "requirements.txt"
+            file.write_text("report>=1\n", encoding="utf-8-sig")
+            built = builder.resolve_distributions(builder.requirements_from_files([file]), packages.__getitem__)
+            verified = runtime.check_distributions(runtime.requirements_from_files([file]), packages.__getitem__)
+            self.assertEqual(verified, {name: dist.version for name, dist in built.items()})
+            self.assertEqual(set(built), {"reader", "report", "table"})
+            for declaration in ["invalid ???", "remote @ https://invalid.example/pkg", "reader>=4"]:
+                packages["table"] = Distribution("2.0", requires=[declaration], extras=["excel"])
+                with self.assertRaises(builder.RuntimePackageError) as build_error:
+                    builder.resolve_distributions(builder.requirements_from_files([file]), packages.__getitem__)
+                with self.assertRaises(runtime.RuntimeCompatibilityError) as check_error:
+                    runtime.check_distributions(runtime.requirements_from_files([file]), packages.__getitem__)
+                self.assertEqual(str(build_error.exception), str(check_error.exception))
+
+    def test_preview_checker_runs_without_source_tree(self):
+        import shutil
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            for source in (SCRIPT, SCRIPT.with_name("runtime_requirements.py")):
+                shutil.copy2(source, dest)
+            process = subprocess.run([sys.executable, "-I", "-B", str(dest / SCRIPT.name), "--help"],
+                                     cwd=directory, capture_output=True, timeout=20)
+            self.assertEqual(process.returncode, 0, process.stderr)
+
     def test_requirement_markers_comments_continuation_and_unsupported_semantics(self):
         with tempfile.TemporaryDirectory(prefix="planhub-runtime-check-") as directory:
             file = Path(directory) / "requirements.txt"

@@ -3,6 +3,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {startLocal} from './start-local.mjs';
+import {START_TIMEOUT_MS,START_CONCURRENCY} from './app-services.mjs';
 import {previewOptions} from './dev-sop.mjs';
 import {loadAppIntegrations,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {probePortal,workspaceId} from './portal-instance.mjs';
@@ -18,7 +19,8 @@ async function sendStatus(message) {
 async function worker(args) {
   try {
     const server=await startLocal(args);
-    await sendStatus({type:'ready',reused:server===null,warnings:server?.startupWarnings??[]});
+    const warnings=server?.warningsById()??new Map();
+    await sendStatus({type:'ready',reused:server===null,warnings:[...warnings.values()],warningIds:[...warnings.keys()]});
   } catch(error) {
     console.error('本地门户未启动：'+error.message);
     await sendStatus({type:'error',message:error.message});
@@ -36,10 +38,9 @@ export async function startBackground(args=[],{
   const options=previewOptions(args);
   if(options.help){await startLocal(args,{root,env});return {help:true};}
   if(timeoutMs===undefined){
-    // Cover existing sequential health checks rather than timing out slow imports early.
     const applications=await loadAppIntegrations(root,{env});
-    timeoutMs=180000+Object.values(applications).filter(app=>app.type==='proxy')
-      .reduce((sum,app)=>sum+60*((app.healthTimeoutMs??5000)+250),0);
+    const count=Object.values(applications).filter(app=>app.type==='proxy').length;
+    timeoutMs=180000+Math.ceil(count/START_CONCURRENCY)*START_TIMEOUT_MS;
   }
   if(!Number.isFinite(timeoutMs)||timeoutMs<=0||!Number.isFinite(settleMs)||settleMs<0)throw new Error('后台启动等待时间无效。');
   const persistentRoot=await loadPersistentDataRoot(root,{env});
@@ -67,12 +68,27 @@ export async function startBackground(args=[],{
     const identity=await probePortal(options.port),expectedWorkspace=await workspaceId(root);
     if(!identity||identity.workspaceId!==expectedWorkspace||(!ready.reused&&identity.pid!==child.pid))throw new Error('后台门户尚未通过本工作区的实例检查。');
     const result={url:'http://127.0.0.1:'+options.port+'/',logDirectory,reused:ready.reused,warnings:ready.warnings};
+    const reconcileWarnings=current=>{
+      const missing=current.unavailableApps??[];
+      const warnings=ready.warnings.filter((_,index)=>{
+        const id=ready.warningIds?.[index];
+        return !id||missing.includes(id);
+      });
+      for(const id of missing){
+        if(!ready.warningIds?.includes(id)){
+          warnings.push(id+' 接入暂不可用：启动确认期间未就绪，请检查启动日志并重启本地门户。');
+        }
+      }
+      result.warnings=warnings;
+    };
+    reconcileWarnings(identity);
     onReady(result);
     const deadline=Date.now()+settleMs;
     do {
       if(spawnError||(!ready.reused&&exited))throw new Error('后台门户在启动确认期间退出，请检查日志。');
       const current=await probePortal(options.port);
       if(!current||current.workspaceId!==expectedWorkspace||current.instanceId!==identity.instanceId||current.configId!==identity.configId)throw new Error('后台门户在启动确认期间失去响应或实例发生变化。');
+      reconcileWarnings(current);
       const remaining=deadline-Date.now();
       if(remaining<=0)break;
       await delay(Math.min(250,remaining));
@@ -80,7 +96,7 @@ export async function startBackground(args=[],{
     return result;
   } catch(error) {
     // Only the worker created by this invocation; never stop a reused portal by port.
-    stopService(child);
+    await stopService(child);
     error.logDirectory=logDirectory;
     throw error;
   } finally {

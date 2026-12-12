@@ -61,7 +61,6 @@
           "DATA_QUICKLOOK_PUBLIC_PREFIX": "{basePath}"
         }
       },
-      "healthTimeoutMs": 5000,
       "diagnosticChecks": [
         {
           "name": "目录与数据接口",

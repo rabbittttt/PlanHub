@@ -9,6 +9,7 @@ param(
     [switch]$NonInteractive,
     [switch]$All,
     [switch]$WithoutRuntime,
+    [switch]$ShowProfiles,
     [switch]$BuildOnly
 )
 $ErrorActionPreference='Stop'
@@ -18,19 +19,47 @@ if(($AppId -or $ReleasePath) -and -not $BuildOnly){throw '单个应用不能单�
 $root=Split-Path -Parent $PSScriptRoot
 $stagingRoot=Join-Path $root 'staging'
 Set-Location -LiteralPath $root
-if (-not $ConfigPath) { $ConfigPath=Join-Path $root 'config.local/publish.json' }
-$ConfigPath=Resolve-PublishPath $ConfigPath $root
-if (-not(Test-Path -LiteralPath $ConfigPath)) {
-    if($NonInteractive) { throw 'Create config.local/publish.json from deploy/publish.example.json before running unattended.' }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ConfigPath) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'publish.example.json') -Destination $ConfigPath
-    Write-Host "已创建本机发布配置：$ConfigPath"
+$defaultPath=Join-Path $PSScriptRoot 'publish.example.json'
+$defaults=Get-Content -LiteralPath $defaultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $ConfigPath) {
+    $ConfigPath=Join-Path $root 'config.local/publish.json'
+    if(-not(Test-Path -LiteralPath $ConfigPath)){$ConfigPath=$defaultPath}
 }
-$config=Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$runtimePython=Resolve-PublishPath ([string](Get-PublishValue $config 'runtimePython' '../.venv/Scripts/python.exe')) $root
+$ConfigPath=Resolve-PublishPath $ConfigPath $root
+$config=if($ConfigPath -eq $defaultPath){$null}else{Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json}
+$defaultPython=Get-PublishValue $defaults 'runtimePython' '../.venv/Scripts/python.exe'
+$runtimePython=Resolve-PublishPath ([string](Get-PublishValue $config 'runtimePython' $defaultPython)) $root
 $registry=Get-Content -LiteralPath (Join-Path $root 'portal/config/apps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $apps=@([pscustomobject]@{id='planhub';name='计划工作台门户'})
 $apps+=@($registry.groups | ForEach-Object {$_.apps} | Where-Object {$_.enabled})
+function Resolve-AppProfile([string]$Id) {
+    $localProfile=Get-PublishValue (Get-PublishValue $config 'applications') $Id
+    $template=Get-PublishValue $defaults.applications $Id
+    # A wizard-generated binding alone inherits the tracked build command.
+    if($null -eq $localProfile -or @($localProfile.PSObject.Properties | Where-Object {$_.Name -ne 'binding'}).Count -eq 0){return $template}
+    $copiedStatic=(Get-PublishValue $localProfile 'kind') -eq 'static' -and @(
+        $localProfile.PSObject.Properties | Where-Object { $_.Name -notin @('kind','businessSourceConfirmed') }
+    ).Count -eq 0
+    if($copiedStatic -and (Get-PublishValue $template 'kind') -in @('release','payload')){return $template}
+    return $localProfile
+}
+if($ShowProfiles){
+    foreach($app in $apps){
+        $effective=Resolve-AppProfile $app.id
+        $template=Get-PublishValue $defaults.applications $app.id
+        $localProfile=Get-PublishValue (Get-PublishValue $config 'applications') $app.id
+        $origin=if($null -eq $effective){'未指定'}elseif([object]::ReferenceEquals($effective,$template)){'模板'}else{'本机'}
+        $fields=@()
+        if($null -ne $localProfile){
+            foreach($field in $localProfile.PSObject.Properties){
+                $original=Get-PublishValue $template $field.Name
+                if((ConvertTo-Json -InputObject $field.Value -Depth 32 -Compress) -cne (ConvertTo-Json -InputObject $original -Depth 32 -Compress)){$fields+=$field.Name}
+            }
+        }
+        [pscustomobject]@{appId=$app.id;buildSource=$origin;localDifferences=($fields -join ', ')}
+    }
+    return
+}
 if (-not $BuildOnly -and -not $All) {
     if($NonInteractive){throw 'Use -All to package all applications, optionally with -WithoutRuntime.'}
     Write-Host '0. 打包全部应用及 Windows 运行环境（首次交付选此项）'
@@ -104,18 +133,7 @@ function Publish-AppVersion {
     $explicitVersion=!!$Version
     if(-not $Version){$Version=Get-Date -Format 'yyyyMMdd-HHmmss-fff'}
     Assert-PublishVersion $Version
-    $profile=Get-PublishValue (Get-PublishValue $config 'applications') $AppId
-    # Old local files were copies of the template. A bare static entry has no machine-specific settings.
-    $copiedStatic=(Get-PublishValue $profile 'kind') -eq 'static' -and @(
-        $profile.PSObject.Properties | Where-Object { $_.Name -notin @('kind','businessSourceConfirmed') }
-    ).Count -eq 0
-    if($null -eq $profile -or $copiedStatic){
-        $defaults=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        $defaultProfile=Get-PublishValue $defaults.applications $AppId
-        if($null -eq $profile -or (Get-PublishValue $defaultProfile 'kind') -in @('release','payload')){
-            $profile=$defaultProfile
-        }
-    }
+    $profile=Resolve-AppProfile $AppId
     $kind=[string](Get-PublishValue $profile 'kind' '')
     if(-not $ReleasePath){$ReleasePath=[string](Get-PublishValue $profile 'releasePath' '')}
     if(-not $ReleasePath -and -not $kind){
