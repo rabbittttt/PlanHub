@@ -55,7 +55,7 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
-  const config=validateRuntime(directConfig??await readJson(configFile));
+  const config=validateRuntime(directConfig??await readJson(configFile),{bindings:delivery.bindings});
   if(!config.preview)throw new Error('Use preview.cmd to prepare the local runtime identity.');
   if(direct){
     if(config.preview.mode!=='direct'||path.resolve(config.preview.sourceDirectory)!==runtimeRoot)throw new Error('Invalid direct runtime identity.');

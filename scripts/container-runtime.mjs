@@ -1,5 +1,6 @@
 // Container adapter for unchanged, independently validated application releases.
 import path from 'node:path';
+import {compileAppAccess,isAccount} from './app-access.mjs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
@@ -17,7 +18,7 @@ export async function readJson(file){
   try{return JSON.parse(contents.replace(/^\uFEFF/,''));}
   catch{throw new Error('Invalid JSON in '+file);}
 }
-export function validateRuntime(config,{allowLegacyPreview=false}={}){
+export function validateRuntime(config,{allowLegacyPreview=false,bindings}={}){
   const origin=new URL(config.publicOrigin);
   if(config.schemaVersion!==1||!['http:','https:'].includes(origin.protocol)||origin.origin!==config.publicOrigin||origin.hostname.endsWith('.invalid'))throw new Error('Set publicOrigin to the company gateway origin, without a path or trailing slash.');
   if(config.accountParentOrigin!=null){
@@ -28,6 +29,7 @@ export function validateRuntime(config,{allowLegacyPreview=false}={}){
   for(const key of ['sharedDirectory','quicklookSourceBase'])privatePath('/runtime',config[key]);
   if(config.databaseDirectory!==undefined)privatePath('/runtime',config.databaseDirectory);
   if(Object.hasOwn(config,'preview'))validatePreviewConfig(config,{allowLegacy:allowLegacyPreview});
+  compileAppAccess(config,bindings);
   return config;
 }
 export function privatePath(root,value){
@@ -43,7 +45,7 @@ export function trustedActor(request,config){
   const raw=request.headers['x-planhub-key'],user=request.headers['x-planhub-user'];
   const supplied=Buffer.from(typeof raw==='string'?raw:''),expected=Buffer.from(config.proxySecret);
   if(supplied.length!==expected.length||!crypto.timingSafeEqual(supplied,expected))return null;
-  if(typeof user!=='string'||!/^([A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(user)||user.length>100)return null;
+  if(!isAccount(user))return null;
   if(request.headers.host!==new URL(config.publicOrigin).host)return null;
   const names=request.rawHeaders?.filter((_,i)=>i%2===0).map(v=>v.toLowerCase())??[];
   if(['x-planhub-key','x-planhub-user','host'].some(name=>names.filter(n=>n===name).length>1))return null;
@@ -105,7 +107,8 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
     if(id==='vehicle-config')applications[id].headersForRequest=req=>({'x-config-proxy-key':config.vehicleSecret,'x-config-user':req.portalActor});
   }
   const sopProxy=bindings.sop?{port:bindings.sop.port,secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
-  const server=createServer({root,portalRoot:payload,applications,sopProxy,runtime,localPreview:!!config.preview});
+  const appAccess=compileAppAccess(config,bindings);
+  const server=createServer({root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview});
   const handler=server.listeners('request')[0];server.removeAllListeners('request');
   server.on('request',(request,response)=>{
     request.portalActor=trustedActor(request,config);

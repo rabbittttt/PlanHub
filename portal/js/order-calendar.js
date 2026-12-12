@@ -29,7 +29,7 @@ function closeIcon() {
   return host.firstElementChild;
 }
 
-export function createOrderCalendar(panel, orderApp) {
+export function createOrderCalendar(panel, orderApp, onDenied) {
   const find = selector => panel.querySelector(selector);
   const body = find('tbody'), detail = find('.calendar-detail');
   const status = find('.calendar-status'), retry = find('.calendar-retry');
@@ -204,6 +204,17 @@ export function createOrderCalendar(panel, orderApp) {
       try {
         const response = await fetch(orderApp.url + path, { cache: 'no-store', redirect: 'error',
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+        if (request !== controller) return;
+        if (onDenied && (response.status === 401 || response.status === 403)) {
+          hide();
+          days.clear();
+          selected = null;
+          pending = 0;
+          errors = [label];
+          render();
+          onDenied(orderApp);
+          return;
+        }
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
         if (!Array.isArray(data?.[field])) throw new Error('Invalid order feed');

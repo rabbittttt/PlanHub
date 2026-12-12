@@ -453,6 +453,96 @@ class AppNavigationTests(unittest.TestCase):
                 target.wait_for_function("account => window.lastAccount === account", arg=account)
             self.assertIsNone(other.evaluate('window.lastAccount'))
 
+    def test_scoped_registry_hides_unavailable_modules_and_handles_empty_access(self):
+        self.config['platform'].update(accessScope='first', loadTimeoutMs=20000)
+        apps = self.config['groups'][0]['apps']
+        apps[:] = [apps[0]]
+        self.page.goto(self.origin + '/?scoped#/app/sop')
+        self.page.wait_for_selector('#app-nav [data-app="alpha"]')
+        self.assertEqual(self.page.evaluate("location.hash"), '#/home')
+        for width in (1440, 390):
+            self.page.set_viewport_size({'width': width, 'height': 870})
+            self.assertEqual(self.page.locator('#home-apps a').all_inner_texts(), ['alpha'])
+            self.assertEqual(self.page.locator('#reconciliation-panel:visible,#workbench-calendar:visible').count(), 0)
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+        self.assertFalse(any('/api/' in path or path.startswith('/sop/') for method, path in self.counts))
+        self.navigate('alpha')
+        self.config['platform']['accessScope'] = 'second'
+        apps.clear()
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.page.get_by_text('当前账号暂无可访问的应用').wait_for()
+        self.assertEqual(self.page.evaluate("location.hash"), '#/home')
+        self.assertEqual(self.page.locator('#app-nav a,#home-apps a,iframe').count(), 0)
+        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 390)
+
+    def test_scoped_frames_keep_same_account_drafts_but_reset_on_switch_and_signout(self):
+        self.config['platform'].update(accessScope='first', loadTimeoutMs=20000)
+        self.page.goto(self.origin + '/alpha/')
+        self.page.evaluate("""() => {
+            const portal = document.createElement('iframe');
+            portal.id = 'workbench';
+            portal.src = '/#/app/alpha';
+            document.body.append(portal);
+        }""")
+        host = self.page.locator('#workbench').element_handle().content_frame()
+        active = host.frame_locator('#app-frame')
+        draft = active.get_by_role('textbox')
+        draft.fill('a draft')
+        send = """account => document.querySelector('#workbench').contentWindow.postMessage(
+            {account, roleCode: 'planner', roleName: '计划员'}, location.origin)"""
+        self.page.evaluate(send, 'a')
+        self.page.evaluate(send, 'a')
+        host.evaluate("location.hash='/app/beta'")
+        host.wait_for_selector('#app-frame[data-app="beta"]')
+        host.evaluate("location.hash='/app/alpha'")
+        host.wait_for_selector('#app-frame[data-app="alpha"]')
+        self.assertEqual(draft.input_value(), 'a draft')
+        self.assertEqual(host.locator('iframe').count(), 2)
+        self.status['/config/apps.json'] = 503
+        host.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        host.get_by_text('工作空间暂时无法加载').wait_for()
+        self.assertFalse(host.locator('#app-view').is_visible())
+        del self.status['/config/apps.json']
+        host.locator('#boot-state button').click()
+        host.wait_for_selector('#app-frame[data-app="alpha"]')
+        self.assertEqual(draft.input_value(), 'a draft')
+        old = host.locator('#app-frame').element_handle()
+        self.config['platform']['accessScope'] = 'second'
+        self.config['groups'][0]['apps'] = self.config['groups'][0]['apps'][:1]
+        self.page.evaluate(send, 'b')
+        old.wait_for_element_state('hidden')
+        self.assertEqual(draft.input_value(), '')
+        self.assertEqual(host.locator('iframe').count(), 1)
+        self.assertEqual(host.locator('#app-nav [data-app="beta"]').count(), 0)
+        self.page.evaluate(send, '')
+        host.get_by_text('已退出登录').wait_for()
+        self.assertEqual(host.locator('iframe,#app-nav a').count(), 0)
+        self.page.evaluate(send, 'b')
+        host.wait_for_selector('#app-frame[data-app="alpha"]')
+        self.status['/config/apps.json'] = 403
+        host.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        host.get_by_text('工作空间暂时无法加载').wait_for()
+        self.assertEqual(host.locator('iframe,#app-nav a,#home-apps a').count(), 0)
+
+    def test_scoped_revocation_removes_summary_and_does_not_retry_forever(self):
+        self.config['platform']['accessScope'] = 'first'
+        path = self.register_reconciliation()
+        self.json_responses[path] = {'week_of': '2026-12-07', 'months': ['2026-12'], 'result': {
+            'groups': [], 'issues': [{'title': '旧核对记录', 'detail': '旧核对说明'}]}}
+        self.page.reload()
+        self.page.get_by_text('旧核对记录').wait_for()
+        self.assertTrue(self.page.locator('#workbench-calendar').is_hidden())
+        self.status[path] = 403
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.page.get_by_text('暂时无法读取核对结果', exact=True).wait_for()
+        self.assertNotIn('旧核对', self.page.locator('#home-view').inner_text())
+        self.assertEqual(self.counts['GET', path], 2)
+        self.config['platform']['accessScope'] = 'second'
+        self.config['groups'][0]['apps'].pop()
+        self.page.locator('.reconciliation-retry').click()
+        self.page.wait_for_selector('#app-nav [data-app="sop"]', state='detached')
+        self.assertTrue(self.page.locator('#reconciliation-panel').is_hidden())
+
     def test_all_apps_preserve_documents_drafts_and_history_without_new_requests(self):
         instances = {}
         for app in ('alpha', 'beta'):

@@ -45,6 +45,13 @@ try {
     foreach($name in @('sharedDirectory','quicklookSourceBase')){$null=Private-Path $config.$name}
     $databaseDirectory=if($null -ne $config.PSObject.Properties['databaseDirectory']){[string]$config.databaseDirectory}else{'data'}
     $null=Private-Path $databaseDirectory
+    if($Action -in @('Prepare','Start')){
+        if($null -eq $config.PSObject.Properties['appAccess']){
+            Write-Warning ('旧配置未启用应用授权，网关放行的账号可访问全部应用。请在此文件中设置 appAccess：'+$configFile)
+        }elseif($config.appAccess -is [array] -and $config.appAccess.Count -eq 0){
+            Write-Warning ('appAccess 为空，所有账号都无法访问业务应用。请按 README.md 分配应用：'+$configFile)
+        }
+    }
     if($Action -eq 'Prepare'){
         foreach($dir in @('config','logs',$databaseDirectory,($config.sharedDirectory+'/原始销量'))){
             [void][IO.Directory]::CreateDirectory((Private-Path $dir))
@@ -63,7 +70,9 @@ try {
         Write-Host ('数据目录已准备好：'+$runtime)
         Write-Host ('共享文件目录：'+(Join-Path $runtime $config.sharedDirectory))
         Write-Host ('应用数据根目录：'+(Join-Path $runtime $databaseDirectory))
-        if($manifest.complete){Write-Host '放好业务数据后，双击 preview.cmd 在本机试运行。'}
+        if($manifest.complete){
+            Write-Host '试运行账号请用 whoami 查看，按 README.md 的“按账号分配应用”配置后双击 preview.cmd。'
+        }
         return
     }
     if($AppId -and $AppId -notin $manifest.applications){throw 'AppId is not included in this delivery.'}

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { open, realpath, stat } from 'node:fs/promises';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,8 +51,8 @@ export function drainServer(server, {timeoutMs=30000, onTimeout=()=>console.warn
   return drained;
 }
 
-/** Local-only preview; the optional loopback SOP bridge does not provide Windows authentication. */
-export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null, runtime = null, localPreview = false } = {}) {
+/** Shared router. The release gateway supplies the authenticated actor and app policy. */
+export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null, runtime = null, appAccess = null, localPreview = false } = {}) {
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
   return http.createServer(async (request, response) => {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -71,6 +71,18 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
     if (localPreview && pathname === '/config/apps.json') headers['PlanHub-Local-Preview'] = '1';
     if (handlePortalControl(request, response, runtime, pathname)) return;
     const proxyEntry = Object.entries(applications || {}).find(([id, app]) => app.type === 'proxy' && (parts[0] === id || app.rootRoutes.includes(pathname)));
+    const configured = applications?.[parts[0]];
+    const mount = configured?.type === 'static' ? configured : null;
+    const isSop = sopProxy && parts[0] === 'sop';
+    const appId = proxyEntry?.[0] ?? (isSop || mount ? parts[0] : null);
+    if (appAccess && appId) {
+      if (!appAccess.allows(request.portalActor, appId)) {
+        request.resume();
+        return send(403, 'Access denied');
+      }
+      headers['Cache-Control'] = 'private, no-store';
+      response.setHeader('Cache-Control', headers['Cache-Control']);
+    }
     if (proxyEntry) {
       const [id, app] = proxyEntry;
       try {
@@ -83,7 +95,7 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
       proxyRequest(request, response, app, upstreamPath, send);
       return;
     }
-    if (sopProxy && parts[0] === 'sop') {
+    if (isSop) {
       if (sopProxy.available && !sopProxy.available()) return send(503, 'SOP service unavailable');
       if (pathname === '/sop') return send(308, 'Redirecting', { Location: directoryLocation() });
       const target = `http://127.0.0.1:${sopProxy.port}`;
@@ -95,8 +107,6 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
       return;
     }
     if (!['GET', 'HEAD'].includes(request.method)) return send(405, 'Method not allowed', { Allow: 'GET, HEAD' });
-    const configured = applications?.[parts[0]];
-    const mount = configured?.type === 'static' ? configured : null;
     const base = mount?.root ?? portalRoot;
     let relativeParts = mount ? parts.slice(1) : parts;
     if (mount) {
@@ -121,6 +131,12 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
         info = await stat(candidate);
       }
       if (!info.isFile() || !Object.hasOwn(STATIC_MIME_TYPES, path.extname(candidate).toLowerCase())) return send(404, 'Not found');
+      if (appAccess && !mount && path.relative(resolvedBase, candidate).toLowerCase() === path.join('config', 'apps.json')) {
+        const registry = JSON.parse((await readFile(candidate, 'utf8')).replace(/^\uFEFF/, ''));
+        return send(200, JSON.stringify(appAccess.registry(request.portalActor, registry)), {
+          'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store'
+        });
+      }
       const sendHeaders = size => response.writeHead(200, {
         ...headers, 'Content-Type': STATIC_MIME_TYPES[path.extname(candidate).toLowerCase()], 'Content-Length': size
       });

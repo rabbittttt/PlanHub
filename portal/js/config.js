@@ -9,6 +9,7 @@ export function localPath(value) {
 export function validateConfig(raw) {
   if (!raw || !raw.platform || typeof raw.platform.name !== 'string' || !raw.platform.name.trim() || !Array.isArray(raw.groups)) throw new Error('缺少平台信息或应用分组');
   const platform = { ...raw.platform };
+  if (Object.hasOwn(platform, 'accessScope') && (typeof platform.accessScope !== 'string' || !platform.accessScope.trim())) throw new Error('访问范围配置无效');
   platform.loadTimeoutMs ??= 20000;
   if (!Number.isInteger(platform.loadTimeoutMs) || platform.loadTimeoutMs < 1000 || platform.loadTimeoutMs > 120000) throw new Error('加载超时必须为 1000–120000 毫秒');
   if (platform.identityEndpoint != null && !/^\/api\/[a-zA-Z0-9/_-]+$/.test(platform.identityEndpoint)) throw new Error('用户信息接口必须为同源 /api/ 路径');

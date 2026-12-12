@@ -60,6 +60,20 @@ test('legacy preview port is accepted only for controlled stop or migration',()=
   assert.throws(()=>validatePreviewConfig(legacy));
 });
 
+test('preview authorizes the launcher account even when browser headers claim another user',async t=>{
+  const config=configuration();
+  config.appAccess=[{accounts:[config.preview.user],apps:['vehicle-config']},{accounts:['DEPT\\bob'],apps:['sop']}];
+  const f=await fixture(t,config);
+  const headers={Host:'127.0.0.1:4173','X-PlanHub-User':'DEPT\\bob',
+    'Sop-Frame-Identity':encodeURIComponent(JSON.stringify({account:'bob',roleCode:'admin'}))};
+  assert.equal((await request(f.port,{url:'/sop/api/session',headers})).status,403);
+  assert.equal(f.calls.length,0);
+  const result=await request(f.port,{url:'/vehicle-config/',headers});
+  assert.equal(result.status,200);
+  assert.equal(JSON.parse(result.body).actor,config.preview.user);
+  assert.equal(result.headers['cache-control'],'private, no-store');
+});
+
 test('preview streams requests through the authenticated portal and replaces all browser identity headers',async t=>{
   const f=await fixture(t);
   const page=await request(f.port);assert.equal(page.status,200);assert.equal(page.body,'unchanged portal page');

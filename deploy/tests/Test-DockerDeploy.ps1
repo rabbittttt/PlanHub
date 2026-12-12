@@ -62,6 +62,7 @@ try{
     $runtime=Join-Path $scratch 'planhub-runtime';$configFile=Join-Path $runtime 'config.json'
     $config=Get-Content -LiteralPath $configFile -Raw|ConvertFrom-Json
     Check ($config.proxySecret.Length -eq 64) 'Missing generated secret'
+    Check ($config.appAccess -is [array] -and $config.appAccess.Count -eq 0) 'New installations must grant no apps before assignment'
     $secret=$config.proxySecret;& $entry -Action Prepare
     Check ((Get-Content -LiteralPath $configFile -Raw|ConvertFrom-Json).proxySecret -ceq $secret) 'Prepare rotated an existing secret'
     Check ($dockerTestState.calls.Count -eq 0) 'Preparing B data must not require Docker'

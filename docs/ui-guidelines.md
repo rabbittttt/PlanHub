@@ -7,6 +7,7 @@
 - 首页主标题使用完整产品名 **智选车计划部工作台**。侧栏收起时显示 36px 标志，展开时首行并排放置 24px 标志和“智选车”，第二行显示“计划部工作台”，字级 19px、字重 600。
 - 沿用已确认的 Shopeers 风格，使用白色侧栏和卡片、浅灰画布、细描边与钴蓝强调。标志保留透明底、深蓝开口圆腹、亮蓝直竖和浅蓝折面。侧栏和浏览器图标使用同一图形，由同一脚本生成 SVG、PNG 和 ICO。[外观参考](https://dribbble.com/shots/26628350-Shopeers-AI-Powered-B2B-eCommerce-Analytics-Dashboard) · [品牌确认图](design/reference-open-p-approved.png) · [侧栏标志](../portal/assets/planning-icon.svg) · [图标导出脚本](../scripts/export-planning-icon.py)
 - 首页使用真实核对结果、日期、订单标注、应用名称和必要的状态文字。
+- 启用应用授权时，侧栏和首页只展示服务器返回的应用。无 SOP 管理或订单分析权限时，分别省去资料对账或订单日历，不请求对应数据。没有应用时仅提示“当前账号暂无可访问的应用”。
 
 ## 颜色与字级
 

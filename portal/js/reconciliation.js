@@ -1,7 +1,7 @@
 const previewCount = 3;
 const severityLabels = { error: '异常', warning: '警告' };
 
-export function createReconciliationPanel(panel, sop) {
+export function createReconciliationPanel(panel, sop, onDenied) {
   const find = selector => panel.querySelector(selector);
   const status = find('[role="status"]');
   const batch = find('.reconciliation-batch');
@@ -105,6 +105,11 @@ export function createReconciliationPanel(panel, sop) {
         headers: { 'Sop-Frame-Identity': encodeURIComponent(JSON.stringify(identity)) }
       };
       const response = await fetch(sop.url + 'api/reconcile/weekly/latest', options);
+      if (request !== controller) return;
+      if (onDenied && (response.status === 401 || response.status === 403)) {
+        clearDisplay();
+        onDenied(sop);
+      }
       if (!response.ok) throw new Error('Reconciliation unavailable');
       const report = await response.json();
       if (request !== controller) return;

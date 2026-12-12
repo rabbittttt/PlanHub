@@ -29,6 +29,7 @@ export function frameTiming(request,status,previous) {
 export function forwardRequest(request,response,options,send,responseHeaders=headersWithoutHop) {
   const upstream=http.request({...options,method:request.method},incoming=>{
     const headers=responseHeaders(incoming.headers);
+    if(response.hasHeader('Cache-Control'))headers['cache-control']=response.getHeader('Cache-Control');
     const timing=frameTiming(request,incoming.statusCode,headers['server-timing']);
     if(timing)headers['server-timing']=timing;
     response.writeHead(incoming.statusCode,headers);

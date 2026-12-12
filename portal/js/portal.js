@@ -37,6 +37,8 @@ document.querySelector('.skip-link').addEventListener('click', event => {
 const labels = { ready: '已接入', pending: '待接入', maintenance: '维护中' };
 let config, calendar, reconciliation, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
+const initialHome = $('home-view').cloneNode(true);
+let scoped = false, previousAccount, registryRequest;
 
 const accountApps = new Set(['sop', 'vehicle-config']);
 function deliverFrameAccount(entry) {
@@ -45,6 +47,18 @@ function deliverFrameAccount(entry) {
   }
 }
 window.addEventListener('planhub-account-change', () => {
+  const account = window.planHubFrameAccount.current?.account ?? null;
+  // The first parent message can arrive after boot. Only a switch or sign-out
+  // invalidates the current session. The server alone decides the new scope.
+  const changed = scoped && account !== previousAccount && (previousAccount !== undefined || !account);
+  previousAccount = account;
+  if (changed) {
+    registryRequest?.controller.abort();
+    clearWorkspace();
+    if (account) void refreshRegistry();
+    else $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+    return;
+  }
   appFrames.forEach(deliverFrameAccount);
   if (current === 'home') {
     void reconciliation?.refresh();
@@ -311,6 +325,7 @@ async function openApp(app, { reload = false } = {}) {
     const response = await fetch(app.url, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', signal });
     if (ownSequence !== sequence) return;
     if (!response.ok && response.status !== 405 && response.status !== 501) {
+      if (scoped && (response.status === 401 || response.status === 403)) void refreshRegistry();
       throw new Error(failureDetail(response.status));
     }
     const finalUrl = new URL(response.url);
@@ -342,6 +357,7 @@ async function openApp(app, { reload = false } = {}) {
       const status = documentStatus(node);
       if (status >= 400) {
         failed('暂时无法打开应用', failureDetail(status));
+        if (scoped && (status === 401 || status === 403)) void refreshRegistry();
         return;
       }
       entry.ready = true;
@@ -376,22 +392,76 @@ function navigate() {
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
   if (app) {
-    reconciliation.hide();
-    calendar.hide();
+    reconciliation?.hide();
+    calendar?.hide();
     openApp(app);
   } else {
     stopLoading();
-    void reconciliation.refresh();
-    void calendar.refresh();
+    void reconciliation?.refresh();
+    void calendar?.refresh();
   }
 }
-async function boot() {
+// Discard both visible and retained documents, pending loads and summary
+// handlers. A fresh home subtree cannot receive a late result from the old one.
+function clearWorkspace() {
+  stopLoading();
+  appFrames.forEach(discardFrame);
+  reconciliation?.hide();
+  calendar?.hide();
+  config = calendar = reconciliation = null;
+  hideTooltip();
+  document.title = $('home-title').textContent;
+  $('app-title').textContent = '';
+  $('app-nav').hidden = false;
+  $('app-nav').replaceChildren();
+  $('home-view').replaceWith(initialHome.cloneNode(true));
+  $('app-view').hidden = true;
+  $('boot-state').replaceChildren(element('p', '', '正在准备工作空间'));
+  $('boot-state').hidden = false;
+}
+
+function summaryDenied(app) {
+  discardFrame(appFrames.get(app.id));
+  void refreshRegistry();
+}
+
+// Recheck before revealing retained frames. Never reuse a response from a
+// previous account, and never re-open a denied URL if the scope is unchanged.
+function refreshRegistry() {
+  if (!registryRequest || registryRequest.controller.signal.aborted) {
+    const controller = new AbortController();
+    registryRequest = { controller, result: readRegistry(controller.signal) };
+  }
+  return registryRequest.result;
+}
+
+async function readRegistry(signal) {
+  let transient = true;
   try {
-    const response = await fetch('./config/apps.json', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
-    if (!response.ok) throw new Error(`配置请求失败（HTTP ${response.status}）`);
-    config = validateConfig(await response.json());
+    const response = await fetch('./config/apps.json', {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+    });
+    transient = response.status >= 500;
+    if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
+    const next = validateConfig(await response.json());
+    if (signal.aborted) return false;
+    if (config && next.platform.accessScope === config.platform.accessScope) {
+      if ($('boot-state').hidden) return true;
+      $('app-nav').hidden = false;
+      $('boot-state').hidden = true;
+      navigate();
+      return false;
+    }
+    if (config) clearWorkspace();
     window.planHubFrameAccount.configure(response.headers.get('PlanHub-Account-Parent-Origin'));
     if (response.headers.get('PlanHub-Local-Preview') === '1') window.planHubFrameAccount.useLocalPreview();
+    scoped = Boolean(next.platform.accessScope);
+    if (scoped && previousAccount === null) {
+      $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+      return false;
+    }
+    config = next;
+    previousAccount = window.planHubFrameAccount.current?.account;
     const brand = sidebar.querySelector('.brand');
     brand.setAttribute('aria-label', config.platform.name);
     brand.title = config.platform.name;
@@ -401,27 +471,60 @@ async function boot() {
     if (brandName.textContent !== shortName) brandName.textContent = shortName;
     $('home-title').textContent = config.platform.name;
     renderNavigation();
-    reconciliation = createReconciliationPanel($('reconciliation-panel'), config.apps.find(app => app.id === 'sop'));
-    calendar = createOrderCalendar($('workbench-calendar'), config.apps.find(app => app.id === 'orderiq'));
+    const sop = config.apps.find(app => app.id === 'sop');
+    const order = config.apps.find(app => app.id === 'orderiq');
+    const denied = scoped ? summaryDenied : null;
+    $('reconciliation-panel').hidden = scoped && !sop;
+    $('workbench-calendar').hidden = scoped && !order;
+    if (!scoped || sop) reconciliation = createReconciliationPanel($('reconciliation-panel'), sop, denied);
+    if (!scoped || order) calendar = createOrderCalendar($('workbench-calendar'), order, denied);
+    const empty = scoped && config.apps.length === 0;
+    $('empty-directory').hidden = !empty;
+    document.querySelector('.home-directory').hidden = empty;
     renderDirectory();
     $('boot-state').hidden = true;
     navigate();
     syncDrawer();
   } catch (error) {
+    if (signal.aborted) return false;
+    // Keep drafts concealed during a network outage. Only the same verified
+    // scope may reveal them again. Invalid or refused registries are final.
+    const retain = config && transient;
+    if (retain) {
+      hideTooltip();
+      $('app-nav').hidden = $('home-view').hidden = $('app-view').hidden = true;
+      $('boot-state').hidden = false;
+    } else if (config) clearWorkspace();
     const title = element('h1', '', '工作空间暂时无法加载');
     const hint = element('p', '', location.protocol === 'file:' ? '请通过本地预览服务或 IIS 地址打开门户，不要直接双击 HTML 文件。' : `请检查应用配置后重试。${error.message}`);
     const retry = element('button', 'primary-button', '重新加载');
-    retry.addEventListener('click', () => location.reload());
+    retry.addEventListener('click', () => retain ? refreshRegistry() : location.reload());
     $('boot-state').replaceChildren(title, hint, retry);
+  } finally {
+    if (registryRequest?.controller.signal === signal) registryRequest = null;
   }
+  return false;
 }
 $('retry-app').addEventListener('click', () => { const app = config.apps.find(a => a.id === current); if (app) openApp(app, { reload: true }); });
-window.addEventListener('hashchange', navigate);
-boot();
+window.addEventListener('hashchange', async () => {
+  if (config && (!scoped || await refreshRegistry())) navigate();
+});
+void refreshRegistry();
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && current === 'home') {
+async function resumeWorkspace() {
+  if (document.hidden) {
+    if (scoped) document.body.hidden = true;
+    return;
+  }
+  const ready = config && (!scoped || await refreshRegistry());
+  if (document.hidden) return;
+  document.body.hidden = false;
+  if (ready && current === 'home') {
     void reconciliation?.refresh();
     void calendar?.refresh();
   }
+}
+document.addEventListener('visibilitychange', resumeWorkspace);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && scoped) void resumeWorkspace();
 });
