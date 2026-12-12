@@ -52,7 +52,7 @@ def check_controls(page, doc, app_id):
         try:
             expect(control).to_be_visible(timeout=10000)
             expect(control).to_have_css("height", height)
-            expect(control).to_have_css("border-radius", "8px")
+            expect(control).to_have_css("border-radius", "12px")
             expect(control).to_have_css("border-top-width", "1px")
             if not control.is_disabled():
                 primary = kind == "primary"

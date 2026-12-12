@@ -524,7 +524,7 @@ class AppNavigationTests(unittest.TestCase):
                     control = self.page.locator(selector)
                     control.wait_for(state='visible')
                     self.assertEqual(control.bounding_box()['height'], height)
-                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '8px')
+                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '12px')
                 nav = self.page.locator('.calendar-nav').bounding_box()
                 heading = self.page.locator('#calendar-title').bounding_box()
                 self.assertLess(heading['y'], nav['y'] + nav['height'])
@@ -535,6 +535,7 @@ class AppNavigationTests(unittest.TestCase):
                 retry.wait_for(state='visible')
                 for control, bg in ((retry, 'rgb(40, 89, 245)'), (self.page.locator('#back-home'), 'rgb(255, 255, 255)')):
                     self.assertEqual(control.bounding_box()['height'], height)
+                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '12px')
                     self.assertEqual(control.evaluate('e => getComputedStyle(e).backgroundColor'), bg)
                 retry.hover()
                 self.assertEqual(retry.evaluate('e => getComputedStyle(e).backgroundColor'), 'rgb(32, 73, 212)')

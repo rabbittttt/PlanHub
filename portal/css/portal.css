@@ -3,7 +3,7 @@
   --accent:#2859f5;--accent-hover:#2049d4;--accent-soft:#edf2ff;--icon:#474e60;--shadow:0 2px 5px #0b0d1705;
   --green:#14764a;--green-soft:#eaf8ef;--amber:#8b601f;--amber-soft:#fef6e4;--red:#b72d59;--red-soft:#fdeef3;
   --ring:var(--accent);--radius:20px;
-  --control-height:36px;--control-radius:8px;--control-border:#8490a2;
+  --control-height:36px;--control-radius:12px;--control-border:#8490a2;
   --type-title:19px;--type-section:16px;--type-body:14px;--type-note:12px;
   --sidebar-brand-height:64px;--sidebar-home-height:57px;--sidebar-width:56px;--page-gutter:24px;
   --display-font:"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;
