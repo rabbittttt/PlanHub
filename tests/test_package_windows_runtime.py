@@ -106,6 +106,42 @@ class PortableRuntimeTest(unittest.TestCase):
             self.assertEqual((packaged / "vcomp140.dll").read_bytes(), b"wheel DLL fixture")
             self.assertEqual({file.name for file in packaged.iterdir()}, {"vcomp140.dll"})
 
+    def test_sklearn_recovers_only_wheel_loader_dlls_missing_from_record(self):
+        with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
+            root = Path(directory)
+            source, output = root / "source", root / "output"
+            libs = source / "sklearn" / ".libs"
+            libs.mkdir(parents=True)
+            loader = "sklearn/_distributor_init.py"
+            (source / loader).write_text(
+                'libs_path = ".libs"\nfiles = ("vcomp140.dll", "msvcp140.dll")\n', encoding="utf-8"
+            )
+            (libs / "vcomp140.dll").write_bytes(b"openmp")
+            (libs / "msvcp140.dll").write_bytes(b"cpp")
+            (libs / "extra.dll").touch()
+            dist = Distribution(source, "scikit-learn", files=[loader])
+            runtime.copy_distributions({"scikit-learn": dist}, output, {})
+            packaged = output / "Lib" / "site-packages" / "sklearn" / ".libs"
+            self.assertEqual({p.name: p.read_bytes() for p in packaged.iterdir()},
+                             {"vcomp140.dll": b"openmp", "msvcp140.dll": b"cpp"})
+            (libs / "vcomp140.dll").unlink()
+            with self.assertRaisesRegex(runtime.RuntimePackageError, "缺少 .*vcomp140.dll"):
+                runtime.copy_distributions({"scikit-learn": dist}, root / "missing", {})
+
+    def test_sklearn_dll_load_failure_distinguishes_existing_file_and_keeps_diagnostic(self):
+        with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
+            output = Path(directory)
+            dll = output / "Lib" / "site-packages" / "sklearn" / ".libs" / "vcomp140.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(b"bad dll")
+            with patch.object(runtime.subprocess, "run") as probe:
+                probe.return_value.returncode = 1
+                probe.return_value.stderr = "FileNotFoundError: vcomp140.dll 依赖错误"
+                with self.assertRaises(runtime.RuntimePackageError) as failure:
+                    runtime.verify_runtime(output, {}, set())
+            self.assertIn("已有 vcomp140.dll", str(failure.exception))
+            self.assertIn(probe.return_value.stderr, str(failure.exception))
+
     def test_dependency_rejects_path_injection_and_records_outside_site_packages(self):
         with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
             root = Path(directory)

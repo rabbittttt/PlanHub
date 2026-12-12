@@ -27,7 +27,7 @@ export async function collectWindowsRuntime(output,{python,requirements,root=ROO
   run(path.join(output,'node/node.exe'),['--version'],{stdio:'pipe'});
   if(requirements.length){
     if(!python)throw new Error('Set runtimePython in config.local/publish.json to the working Python executable on A.');
-    run(python,['-I','-B',path.join(root,'scripts/package-windows-runtime.py'),'--output',path.join(output,'python'),...requirements.flatMap(file=>['--requirements',file])]);
+    run(python,['-I','-B','-X','utf8',path.join(root,'scripts/package-windows-runtime.py'),'--output',path.join(output,'python'),...requirements.flatMap(file=>['--requirements',file])]);
   }
 }
 export async function buildDelivery(releasePaths,destination,{withoutRuntime=false,root=ROOT,profilePath,python=path.resolve(ROOT,'../.venv/Scripts/python.exe'),collectRuntime=collectWindowsRuntime}={}){

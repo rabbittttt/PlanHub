@@ -221,6 +221,9 @@ function Publish-AppVersion {
             $final=Assert-AppRelease $destination
         }
     }
+    if($AppId -eq 'planhub' -and $final.Manifest.sourceRevision -match '^[a-f0-9]{40}(-dirty)?$'){
+        Write-Host ('门户源码版本：'+$final.Manifest.sourceRevision)
+    }
     Write-Host ("应用校验通过：{0} {1}" -f $AppId,$Version)
     return [pscustomobject]@{appId=$AppId;version=$Version;releasePath=$destination;action=$Action}
 }

@@ -41,6 +41,7 @@ class RuntimePackageError(Exception):
 
 
 STDLIB_PROBE = {"asyncio", "bz2", "ctypes", "decimal", "hashlib", "http.server", "lzma", "sqlite3", "ssl", "uuid", "zoneinfo"}
+SKLEARN_DLLS = ("vcomp140.dll", "msvcp140.dll")
 
 
 # This is portal runtime infrastructure, never written into a child payload.
@@ -303,6 +304,32 @@ def import_names(distribution) -> set[str]:
     return names
 
 
+def check_sklearn_libraries(source_root: Path, output: Path, copied: dict[str, Path]) -> None:
+    """Check the wheel loader's private DLLs even when RECORD is incomplete."""
+    target = output / "Lib" / "site-packages" / "sklearn"
+    loader = target / "_distributor_init.py"
+    if not loader.is_file():
+        return
+    initializer = loader.read_bytes().lower()
+    if b".libs" not in initializer:
+        return
+    for name in SKLEARN_DLLS:
+        if name.encode("ascii") not in initializer:
+            continue
+        source = source_root / "sklearn" / ".libs" / name
+        destination = target / ".libs" / name
+        no_link(source)
+        if not source.is_file():
+            raise RuntimePackageError(
+                f"打包环境中的 scikit-learn 缺少 {source}。请用 {sys.executable} 核对或修复该依赖。"
+            )
+        if not destination.is_file():
+            # Only recover these two known wheel files, never scan for system DLLs.
+            copy_file(source, destination, copied, output)
+            print(f"scikit-learn 安装清单缺项，已从原包补齐 {name}。", flush=True)
+        print(f"scikit-learn 已核对 {name}，目标文件 {destination.stat().st_size} 字节。", flush=True)
+
+
 def copy_distributions(distributions, output: Path, copied: dict[str, Path]) -> set[str]:
     site_packages = output / "Lib" / "site-packages"
     site_packages.mkdir(parents=True, exist_ok=True)
@@ -358,6 +385,8 @@ def copy_distributions(distributions, output: Path, copied: dict[str, Path]) -> 
                 if any(line.strip() and not line.lstrip().startswith("#") for line in lines):
                     raise RuntimePackageError(f"Dependency requires an executable/path .pth file: {name}: {relative}")
             copy_file(source, target_root / Path(relative), copied, output)
+        if name == "scikit-learn":
+            check_sklearn_libraries(source_root, output, copied)
     return imports
 
 
@@ -407,10 +436,17 @@ def verify_runtime(output: Path, distributions, imports: set[str]) -> None:
     before = runtime_inventory(output)
     with tempfile.TemporaryDirectory(prefix="planhub-runtime-probe-") as directory:
         result = subprocess.run(
-            [str(output / "python.exe"), "-I", "-c", VERIFY_SCRIPT, json.dumps(expected)],
+            [str(output / "python.exe"), "-I", "-X", "utf8", "-c", VERIFY_SCRIPT, json.dumps(expected)],
             cwd=directory, env=environment, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
     if result.returncode != 0:
+        for name in SKLEARN_DLLS:
+            dll = output / "Lib" / "site-packages" / "sklearn" / ".libs" / name
+            if name in result.stderr.lower() and dll.is_file():
+                raise RuntimePackageError(
+                    f"便携环境中已有 {name}，但 Windows 加载失败。请核对 DLL 本身及其依赖。\n"
+                    + result.stderr[-8000:]
+                )
         raise RuntimePackageError("Copied Python/dependencies failed the isolated relocation check:\n" + result.stderr[-8000:])
     after = runtime_inventory(output)
     if before != after:
@@ -468,6 +504,9 @@ def package_runtime(output: Path, requirements: list[Path]) -> dict:
         raise RuntimePackageError("Runtime destination exists; choose a new directory")
     # The portal's offline update check uses PEP 508 dependency declarations.
     distributions = resolve_distributions([Requirement('packaging'), *requirements_from_files(requirements)])
+    if "scikit-learn" in distributions:
+        print(f"打包环境：{sys.executable}，Python {platform.python_version()}，"
+              f"scikit-learn {distributions['scikit-learn'].version}", flush=True)
     base = Path(sys.base_prefix).absolute()
     # Never write into a Python installation, its parent, or its descendants.
     for installation in {base, Path(sys.prefix).absolute()}:
