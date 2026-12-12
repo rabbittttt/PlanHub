@@ -10,7 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {validateDelivery,hashFile} from './delivery-validation.mjs';
 import {validatePythonEntry} from './release-validation.mjs';
 import {checkSnapshotCompatibility} from './preview-compatibility.mjs';
-import {releaseSopGateway,containerSpec,checkService,createContainerPortal,validateRuntime,readJson} from './container-runtime.mjs';
+import {releaseSopGateway,containerSpec,checkService,createContainerPortal,loadPortalAccess,validateRuntime,readJson} from './container-runtime.mjs';
 import {startLocalPreviewPortal,LOCAL_PREVIEW_PORT,LOCAL_PREVIEW_ORIGIN} from './local-preview-gateway.mjs';
 import {createServer} from './dev-server.mjs';
 import {spawnService,stopService} from './service-process.mjs';
@@ -55,7 +55,8 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
-  const config=validateRuntime(directConfig??await readJson(configFile),{bindings:delivery.bindings});
+  const config=validateRuntime(directConfig??await readJson(configFile));
+  loadPortalAccess(delivery.releases.planhub.payload,delivery.bindings,config,runtimeRoot);
   if(!config.preview)throw new Error('Use preview.cmd to prepare the local runtime identity.');
   if(direct){
     if(config.preview.mode!=='direct'||path.resolve(config.preview.sourceDirectory)!==runtimeRoot)throw new Error('Invalid direct runtime identity.');

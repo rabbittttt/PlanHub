@@ -1,5 +1,6 @@
 import { validateConfig, routeFromHash, orderedApps } from './config.js';
 import { createReconciliationPanel } from './reconciliation.js';
+import { createAccessAdmin } from './access-admin.js';
 import { createOrderCalendar } from './order-calendar.js';
 
 const $ = id => document.getElementById(id);
@@ -12,6 +13,7 @@ const paths = {
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6m3 10v-3a6 6 0 0 0-2-4"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
   layers: '<path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
+  shield: '<path d="m12 3 8 3v5c0 5-3 8-8 11-5-3-8-6-8-11V6l8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11 3 3-3 3"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   sliders: '<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-3m0-4V3"/><path d="M1 14h6m2-6h6m2 10h6"/>',
@@ -78,6 +80,26 @@ const navToggle = $('nav-toggle');
 const navBackdrop = $('nav-backdrop');
 const navTooltip = $('nav-tooltip');
 const primaryNav = $('primary-navigation');
+const manageAccess = element('button', 'nav-item');
+manageAccess.id = 'access-manage';
+manageAccess.type = 'button';
+manageAccess.hidden = true;
+manageAccess.dataset.tooltip = '权限管理';
+manageAccess.setAttribute('aria-label', '权限管理');
+manageAccess.setAttribute('aria-haspopup', 'dialog');
+manageAccess.setAttribute('aria-controls', 'access-admin');
+manageAccess.append(icon('shield'), element('span', 'nav-label', '权限管理'));
+navToggle.before(manageAccess);
+
+function recheckAccess() {
+  registryRequest?.controller.abort();
+  void refreshRegistry();
+}
+const admin = createAccessAdmin({onSaved: recheckAccess, onDenied: recheckAccess});
+manageAccess.addEventListener('click', () => {
+  hideTooltip();
+  if (!manageAccess.hidden) admin.open();
+});
 const mobileMedia = window.matchMedia('(max-width: 640px)');
 const sidebarPreferenceKey = 'planhub:sidebar';
 let tooltipTarget = null;
@@ -386,7 +408,7 @@ function navigate() {
   $('home-view').hidden = current !== 'home';
   $('app-view').hidden = current === 'home';
   document.title = app ? `${app.name} · ${config.platform.name}` : config.platform.name;
-  document.querySelectorAll('.nav-item').forEach(link => {
+  primaryNav.querySelectorAll('.nav-item').forEach(link => {
     const active = (link.dataset.app || 'home') === current;
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
@@ -404,6 +426,8 @@ function navigate() {
 // Discard both visible and retained documents, pending loads and summary
 // handlers. A fresh home subtree cannot receive a late result from the old one.
 function clearWorkspace() {
+  admin.reset();
+  manageAccess.hidden = true;
   stopLoading();
   appFrames.forEach(discardFrame);
   reconciliation?.hide();
@@ -448,6 +472,7 @@ async function readRegistry(signal) {
     if (config && next.platform.accessScope === config.platform.accessScope) {
       if ($('boot-state').hidden) return true;
       $('app-nav').hidden = false;
+      manageAccess.hidden = !config.platform.canManageAccess;
       $('boot-state').hidden = true;
       navigate();
       return false;
@@ -470,6 +495,7 @@ async function readRegistry(signal) {
     const shortName = config.platform.shortName || config.platform.name;
     if (brandName.textContent !== shortName) brandName.textContent = shortName;
     $('home-title').textContent = config.platform.name;
+    manageAccess.hidden = !scoped || !config.platform.canManageAccess;
     renderNavigation();
     const sop = config.apps.find(app => app.id === 'sop');
     const order = config.apps.find(app => app.id === 'orderiq');
@@ -492,7 +518,8 @@ async function readRegistry(signal) {
     const retain = config && transient;
     if (retain) {
       hideTooltip();
-      $('app-nav').hidden = $('home-view').hidden = $('app-view').hidden = true;
+      admin.reset();
+      manageAccess.hidden = $('app-nav').hidden = $('home-view').hidden = $('app-view').hidden = true;
       $('boot-state').hidden = false;
     } else if (config) clearWorkspace();
     const title = element('h1', '', '工作空间暂时无法加载');

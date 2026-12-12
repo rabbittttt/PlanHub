@@ -125,6 +125,70 @@ class AppNavigationTests(unittest.TestCase):
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
 
+    def test_admin_can_grant_revoke_and_reload_stale_changes(self):
+        page = self.page
+        manage = page.locator('#access-manage')
+        self.assertTrue(manage.is_hidden())
+        self.config['platform'].update(accessScope='admin', canManageAccess=True)
+        self.config['groups'].clear()
+        state = dict(revision='original', admins=['TEAM\\admin'], members=[],
+                     apps=[dict(id='alpha', name='Alpha'), dict(id='beta', name='Beta')])
+        writes = []
+
+        def access(route):
+            if route.request.method == 'PUT':
+                data = route.request.post_data_json
+                writes.append(data)
+                if data['revision'] != state['revision']:
+                    route.fulfill(status=409, json={'error': '权限清单已变化'})
+                    return
+                state.update(members=data['members'], revision='new')
+            route.fulfill(json=state)
+
+        page.route('**/api/planhub/access', access)
+        page.reload()
+        manage.wait_for()
+        manage.focus()
+        page.keyboard.press('Enter')
+        dialog = page.get_by_role('dialog', name='权限管理')
+        search = dialog.get_by_role('searchbox')
+        search.wait_for()
+        self.assertTrue(page.locator('#access-remove').is_disabled())
+        for width, height in [(1440, 900), (390, 844)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            self.assertLessEqual(page.locator('#access-save').bounding_box()['y'] + 40, height)
+        search.fill('team\\user')
+        search.press('Enter')
+        page.locator('#access-all').check()
+        dialog.get_by_label('Beta').uncheck()
+        page.locator('#access-save').click()
+        dialog.wait_for(state='hidden')
+        self.assertEqual(writes, [{'revision': 'original', 'members': [
+            {'account': 'team\\user', 'apps': ['alpha']}]}])
+        manage.click()
+        search.fill('USER')
+        self.assertTrue(dialog.get_by_label('Alpha').is_checked())
+        page.locator('#access-remove').click()
+        state['revision'] = 'edited-elsewhere'
+        page.locator('#access-save').click()
+        page.locator('#access-reload').wait_for()
+        self.assertTrue(page.locator('#access-save').is_disabled())
+        self.assertEqual(len(state['members']), 1)
+        page.locator('#access-reload').click()
+        dialog.get_by_role('button', name='team\\user').click()
+        page.locator('#access-remove').click()
+        page.locator('#access-save').click()
+        dialog.wait_for(state='hidden')
+        self.assertEqual(state['members'], [])
+        manage.click()
+        search.wait_for()
+        self.config['platform'].update(accessScope='member', canManageAccess=False)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        manage.wait_for(state='hidden')
+        self.assertTrue(dialog.is_hidden())
+        self.assertEqual(page.locator('#access-members button').count(), 0)
+
     def test_home_lists_enabled_apps_and_opens_ready_apps_from_the_keyboard(self):
         apps = self.config['groups'][0]['apps']
         apps.extend([

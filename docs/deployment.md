@@ -54,7 +54,7 @@ planhub/
 │  ├─ bindings.json             各应用的启动参数、端口和健康检查
 │  └─ delivery.json             本包的应用版本和文件校验清单
 └─ planhub-runtime/             B 上长期保留，后续版本共用
-   ├─ config.json               B 的运行配置，第四步在这里填公司访问地址
+   ├─ config.json               设置管理员及公司访问地址
    ├─ shared/                   部门共享 Excel 及业务子目录
    ├─ database/                 各应用保存的记录，按应用分目录
    └─ logs/
@@ -76,24 +76,25 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
    使用内置配置时，精品附件从 `shared/精品附件/` 读取业务输入。声量线索使用共享根、`database/buzz/` 和车型配置数据目录。应用自己的持久输出分别使用 `database/boutique/`、`database/leads/`。以上路径均相对 B 的 `planhub-runtime/`，有自定义数据根时按实际配置放置。
 
-3. 先在[应用授权名单](#按账号分配应用)中添加试运行账号。双击版本文件夹中的 **`preview.cmd`**。浏览器会打开 **`http://127.0.0.1:4173/`**。本机试运行优先使用各子应用的默认端口，遇到冲突会自动选空闲端口，门户入口固定为 4173。从门户打开各网页，核对能否看到 B 上的实际数据。试运行中的保存和上传会写入这份 `planhub-runtime/`。
+3. 先按[应用权限配置](#按账号分配应用)指定试运行管理员。双击版本文件夹中的 **`preview.cmd`**。浏览器会打开 **`http://127.0.0.1:4173/`**。本机试运行优先使用各子应用的默认端口，遇到冲突会自动选空闲端口，门户入口固定为 4173。从门户打开各网页，核对能否看到 B 上的实际数据。试运行中的保存和上传会写入这份 `planhub-runtime/`。
 4. 验证完成后双击 **`stop-preview.cmd`**。确认停止成功后，将 B 上的版本文件夹和旁边的 `planhub-runtime/` 一起留给部署同事。
 
 ### 按账号分配应用
 
-在 B 的 **`planhub-runtime/config.json`** 编辑顶层字段 `appAccess`，保留其余配置。下面是示例片段。两人都能看订单分析，只有第一人能看 SOP 管理。
+1. **首次指定管理员。** 在 B 的 `planhub-runtime/config.json` 中设置顶层字段 `accessAdmins`。下面的示例指定两位管理员，请替换为真实账号，保留其他字段。
 
-```json
-"appAccess": [
-  { "accounts": ["DEPT\\alice", "bob@example.invalid"], "apps": ["orderiq"] },
-  { "accounts": ["DEPT\\alice"], "apps": ["sop"] }
-]
-```
+   ```json
+   "accessAdmins": ["DEPT\\alice", "bob@example.invalid"]
+   ```
 
-- 试运行只识别启动 `preview.cmd` 的 Windows 账号（用 `whoami` 查看，JSON 中反斜杠写成 `\\`。若账号含空格或中文，使用 `whoami /user` 查到的 SID，填写 `SID\\S-1-…`）。正式使用时换成网关认证后传入的个人账号。按网关传入的完整账号匹配，忽略大小写，同一账号多次命中取并集。`npm start` 仅作开发联调。
-- 应用 ID 为订单分析 `orderiq`、SOP 管理 `sop`、销量预测 `forecast`、声量线索 `leads`、精品附件 `boutique`、数据速查 `quicklook`、车型配置 `vehicle-config`。新增应用要单独授权。应用内的操作权限保持原样。授权数据速查前请核对它能查到的共享文件。
-- **新配置 `[]` 代表全部不授权。旧配置缺少此字段时仍向网关放行的账号开放所有应用，升级时务必补上。** 启用后，未列出的账号只能看到空工作台。不要把名单、密钥提交到仓库。
-- 修改名单无需重新打包。结束维护操作后，试运行用 `stop-preview.cmd`、`preview.cmd`，正式环境用 `stop-docker.cmd`、`start-docker.cmd` 重新加载。首次启用前请关闭旧页面并清理本站缓存，避免浏览器继续使用旧资源。
+   试运行使用启动 `preview.cmd` 的 Windows 账号（用 `whoami` 查看，含空格或中文时用 `whoami /user` 中的 SID，写成 `SID\\S-1-…`）。正式使用时只保留公司网关认证后传入的个人账号。完整账号忽略大小写，JSON 中反斜杠写成 `\\`。修改管理员名单后重启对应服务。
+
+2. **日常分配应用。** 管理员点击侧栏底部的盾牌 **权限管理**，搜索或添加账号，勾选应用后点 **保存**。管理员本人也需勾选业务应用。选中账号后点 **撤销权限** 再保存即可移除其业务访问权。管理员身份只能在部署机修改。
+3. **验收。** 保存后新请求立即按新权限处理，无需重启或打包。已打开的工作台切换页面或刷新后更新入口。新增应用需单独授权。应用内部读写规则保持不变，分配数据速查前请核对可查询的共享文件。
+
+首次前台保存前，已有 `appAccess` 用作初始名单。配置管理员但没有初始名单时，无人拥有业务权限。保存后以 `database/planhub/access.json` 为准，随运行目录备份，旧版本使用配置的数据根目录。此文件和 `config.json` 仅限部署维护人员读写，切勿提交到仓库。试运行和正式服务共用名单。
+
+**升级注意**　如果旧环境从未设置 `accessAdmins` 和 `appAccess`，也没有已保存的名单，网关放行的所有账号仍可访问全部应用。新模板默认没有管理员，不授权任何应用。`npm start` 仅供本机联调，不能维护发布环境的权限。
 
 ### B 上操作失败，窗口已关闭，去哪里找日志？
 
@@ -115,7 +116,7 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
    ```
 
 3. 在版本文件夹双击 **`build-docker.cmd`**。这一步根据包内程序构建镜像。首次构建需能访问基础镜像、系统软件包及 Python 依赖源。看到 `Docker images are ready` 后继续。
-4. 用记事本打开 **`planhub-runtime/config.json`**，将 `publicOrigin` 改成公司的实际访问地址，例如 `https://planhub.company.internal`，结尾不带 `/`。公司网关在 B 本机时，保留默认 `listenAddress`。网关在另一台电脑时，由部署同事把 `listenAddress` 设为 B 上供网关连接的内网 IP，并按公司要求限制访问范围。核对[正式授权名单](#按账号分配应用)后保存配置。跨来源嵌套默认从浏览器识别直接父页面。需要固定父系统来源，或浏览器未提供父来源时，可在同一个 `config.json` 设置 `accountParentOrigin`，填写协议、主机及非默认端口。
+4. 用记事本打开 **`planhub-runtime/config.json`**，将 `publicOrigin` 改成公司的实际访问地址，例如 `https://planhub.company.internal`，结尾不带 `/`。公司网关在 B 本机时，保留默认 `listenAddress`。网关在另一台电脑时，由部署同事把 `listenAddress` 设为 B 上供网关连接的内网 IP，并按公司要求限制访问范围。核对[正式管理员和应用名单](#按账号分配应用)后保存配置。跨来源嵌套默认从浏览器识别直接父页面。需要固定父系统来源，或浏览器未提供父来源时，可在同一个 `config.json` 设置 `accountParentOrigin`，填写协议、主机及非默认端口。
 5. 在版本文件夹双击 **`start-docker.cmd`**。看到 **`Containers are healthy`** 表示正式容器已启动并通过健康检查。以后要停止整套服务，使用完整包里的 `stop-docker.cmd`。
 
 ## 第五步 从部门电脑验收

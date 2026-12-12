@@ -7,10 +7,13 @@ export function isAccount(value) {
 
 // An absent policy preserves older installations. An explicit empty list denies every app.
 export function compileAppAccess(config, bindings) {
-  if (!Object.hasOwn(config, 'appAccess')) return null;
-  if (!Array.isArray(config.appAccess)) throw new Error('appAccess must be an array.');
+  const {accessAdmins = [], appAccess = []} = config;
+  if (!Array.isArray(accessAdmins) || !accessAdmins.every(isAccount)) throw new Error('Invalid accessAdmins.');
+  const admins = new Set(accessAdmins.map(name => name.toLowerCase()));
+  if (!Object.hasOwn(config, 'appAccess') && !admins.size) return null;
+  if (!Array.isArray(appAccess)) throw new Error('appAccess must be an array.');
   const byAccount = new Map();
-  for (const [index, rule] of config.appAccess.entries()) {
+  for (const [index, rule] of appAccess.entries()) {
     if (!rule || !Array.isArray(rule.accounts) || !rule.accounts.length ||
         !rule.accounts.every(isAccount) || !Array.isArray(rule.apps) || !rule.apps.length ||
         Object.keys(rule).some(key => key !== 'accounts' && key !== 'apps')) {
@@ -24,13 +27,15 @@ export function compileAppAccess(config, bindings) {
     }
     for (const account of rule.accounts) {
       const key = account.toLowerCase();
-      const ids = byAccount.get(key) ?? new Set();
-      for (const id of rule.apps) ids.add(id);
-      byAccount.set(key, ids);
+      const member = byAccount.get(key) ?? {account, apps:new Set()};
+      for (const id of rule.apps) member.apps.add(id);
+      byAccount.set(key, member);
     }
   }
 
-  const allows = (actor, id) => byAccount.get(actor?.toLowerCase())?.has(id) ?? false;
+  const allows = (actor, id) => byAccount.get(actor?.toLowerCase())?.apps.has(id) ?? false;
+  const canManage = actor => admins.has(actor?.toLowerCase());
+  const members = () => Array.from(byAccount.values(), ({account, apps}) => ({account, apps:[...apps]}));
   function registry(actor, {platform, groups}) {
     const visible = groups.map(group => ({
       ...group, apps: group.apps.filter(app => app.enabled && allows(actor, app.id))
@@ -39,10 +44,11 @@ export function compileAppAccess(config, bindings) {
       app.id === platform.defaultApp && app.status === 'ready'));
     const defaultApp = hasDefault ? platform.defaultApp : 'home';
     // Only an opaque change marker goes to the browser. Never accept it as a credential.
+    const canManageAccess = canManage(actor);
     const accessScope = createHmac('sha256', config.proxySecret)
-      .update('planhub-access-v1:').update(JSON.stringify([actor.toLowerCase(), defaultApp, visible])).digest('hex');
-    return {platform: {...platform, defaultApp, accessScope}, groups: visible};
+      .update('planhub-access-v1:').update(JSON.stringify([actor.toLowerCase(), canManageAccess, defaultApp, visible])).digest('hex');
+    return {platform: {...platform, defaultApp, accessScope, canManageAccess}, groups: visible};
   }
 
-  return {allows, registry};
+  return {allows, registry, canManage, members};
 }

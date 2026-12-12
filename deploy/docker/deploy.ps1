@@ -46,10 +46,16 @@ try {
     $databaseDirectory=if($null -ne $config.PSObject.Properties['databaseDirectory']){[string]$config.databaseDirectory}else{'data'}
     $null=Private-Path $databaseDirectory
     if($Action -in @('Prepare','Start')){
-        if($null -eq $config.PSObject.Properties['appAccess']){
-            Write-Warning ('旧配置未启用应用授权，网关放行的账号可访问全部应用。请在此文件中设置 appAccess：'+$configFile)
+        $accessFile=Private-Path ($databaseDirectory+'/planhub/access.json')
+        $hasAdmins=$null -ne $config.PSObject.Properties['accessAdmins'] -and $config.accessAdmins -is [array] -and $config.accessAdmins.Count -gt 0
+        if($hasAdmins){
+            Write-Host '管理员可从工作台左下角的权限管理分配应用。'
+        }elseif(Test-Path -LiteralPath $accessFile -PathType Leaf){
+            Write-Warning ('将使用已保存的应用授权。要启用前台管理，请在此文件中设置 accessAdmins：'+$configFile)
+        }elseif($null -eq $config.PSObject.Properties['appAccess']){
+            Write-Warning ('旧配置向网关放行的所有账号开放全部应用。请按 README.md 设置 accessAdmins：'+$configFile)
         }elseif($config.appAccess -is [array] -and $config.appAccess.Count -eq 0){
-            Write-Warning ('appAccess 为空，所有账号都无法访问业务应用。请按 README.md 分配应用：'+$configFile)
+            Write-Warning ('尚未授权任何应用。请按 README.md 在此文件中指定 accessAdmins：'+$configFile)
         }
     }
     if($Action -eq 'Prepare'){
@@ -71,7 +77,7 @@ try {
         Write-Host ('共享文件目录：'+(Join-Path $runtime $config.sharedDirectory))
         Write-Host ('应用数据根目录：'+(Join-Path $runtime $databaseDirectory))
         if($manifest.complete){
-            Write-Host '试运行账号请用 whoami 查看，按 README.md 的“按账号分配应用”配置后双击 preview.cmd。'
+            Write-Host '试运行账号请用 whoami 查看，按 README.md 的“按账号分配应用”指定管理员后双击 preview.cmd。'
         }
         return
     }

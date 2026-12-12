@@ -1,0 +1,138 @@
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {mkdir, open, rename, unlink} from 'node:fs/promises';
+import {compileAppAccess, isAccount} from './app-access.mjs';
+
+const MAX_BYTES = 1024 * 1024;
+
+// One portal owns the runtime. Replace the file first, then publish the new policy.
+async function persist(filename, members, actor) {
+  await mkdir(path.dirname(filename), {recursive:true, mode:0o700});
+  const temp = filename + '.' + randomUUID() + '.tmp';
+  const file = await open(temp, 'wx', 0o600);
+  try {
+    try {
+      await file.writeFile(JSON.stringify({
+        schemaVersion:1, updatedBy:actor, updatedAt:new Date().toISOString(), members
+      }) + '\n');
+      await file.sync();
+    } finally { await file.close(); }
+    await rename(temp, filename);
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
+  }
+}
+
+function rulesFromMembers(members, allowedIds) {
+  if (!Array.isArray(members)) throw new Error('Invalid members');
+  const seen = new Set();
+  return members.map(row => {
+    if (!row || !isAccount(row.account) || Object.keys(row).length !== 2 ||
+        !Array.isArray(row.apps) || !row.apps.length || new Set(row.apps).size !== row.apps.length ||
+        seen.has(row.account.toLowerCase()) || (allowedIds && row.apps.some(id => !allowedIds.has(id)))) {
+      throw new Error('Invalid account or application');
+    }
+    seen.add(row.account.toLowerCase());
+    return {accounts:[row.account], apps:row.apps};
+  });
+}
+
+function readSaved(filename) {
+  let text;
+  try { text = readFileSync(filename, 'utf8'); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const saved = JSON.parse(text);
+  if (saved?.schemaVersion !== 1 || !Array.isArray(saved.members)) {
+    throw new Error('Invalid PlanHub permissions file: ' + filename);
+  }
+  return saved.members;
+}
+
+async function readUpdate(request) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of request.iterator({destroyOnReturn:false})) {
+    bytes += chunk.length;
+    if (bytes > MAX_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks)));
+}
+
+export function createAccessManager(config, bindings, payload, database) {
+  const filename = path.join(database, 'planhub', 'access.json');
+  const saved = readSaved(filename);
+  if (saved === null && !config.accessAdmins?.length) {
+    return compileAppAccess(config, bindings);
+  }
+  const registry = JSON.parse(readFileSync(path.join(payload, 'config/apps.json'), 'utf8').replace(/^\uFEFF/, ''));
+  const apps = registry.groups.flatMap(group => group.apps)
+    .filter(app => app.enabled && app.id !== 'planhub' && Object.hasOwn(bindings, app.id))
+    .map(({id,name}) => ({id,name}));
+  const allowedIds = new Set(apps.map(app => app.id));
+  const compile = members => compileAppAccess({...config, appAccess:rulesFromMembers(members, allowedIds)}, bindings);
+  // Validate stored rows before filtering retired applications. Only new edits
+  // require every application to be in this particular release.
+  const initial = compileAppAccess(saved === null ? config : {...config, appAccess:rulesFromMembers(saved)});
+  const active = initial.members().map(({account, apps}) => ({
+    account, apps:apps.filter(id => allowedIds.has(id))
+  })).filter(member => member.apps.length);
+  let policy = compile(active);
+  let revision = randomUUID();
+  let saving = false;
+
+  async function manage(request, response) {
+    const actor = request.portalActor;
+    const send = (status, data) => {
+      request.resume();
+      response.writeHead(status, {'Content-Type':'application/json; charset=utf-8',
+        'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'});
+      response.end(JSON.stringify(data));
+    };
+    const listing = () => send(200, {revision, apps, admins:config.accessAdmins, members:policy.members()});
+    if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
+    if (request.method === 'GET') return listing();
+    if (request.method !== 'PUT') return send(405, {error:'请求方式不支持'});
+    if (request.headers.origin !== config.publicOrigin ||
+        (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')) {
+      return send(403, {error:'请求来源不符'});
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+      return send(415, {error:'请使用 JSON 格式提交'});
+    }
+    if (Number(request.headers['content-length']) > MAX_BYTES) return send(413, {error:'名单过大'});
+    let update, next;
+    try {
+      update = await readUpdate(request);
+      if (!update || typeof update.revision !== 'string' || Object.keys(update).length !== 2) {
+        return send(400, {error:'提交的权限清单格式有误'});
+      }
+      next = compile(update.members);
+    } catch {
+      return send(400, {error:'请检查账号格式、重复账号和所选应用'});
+    }
+    if (saving || update.revision !== revision) {
+      return send(409, {error:'权限清单已变化，请重新载入后再保存'});
+    }
+    saving = true;
+    try {
+      await persist(filename, next.members(), actor);
+      policy = next;
+      revision = randomUUID();
+    } catch {
+      return send(500, {error:'保存失败，请检查工作台授权目录的写入权限'});
+    } finally { saving = false; }
+    return listing();
+  }
+
+  return {
+    allows:(actor,id) => policy.allows(actor,id),
+    registry:(actor,raw) => policy.registry(actor,raw),
+    manage
+  };
+}

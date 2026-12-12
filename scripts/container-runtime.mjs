@@ -1,6 +1,7 @@
 // Container adapter for unchanged, independently validated application releases.
 import path from 'node:path';
 import {compileAppAccess,isAccount} from './app-access.mjs';
+import {createAccessManager} from './access-admin.mjs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
@@ -99,6 +100,11 @@ export async function checkService(id,binding,config){
     throw new Error(id+': '+reason);
   }
 }
+export function loadPortalAccess(payload,bindings,config,root){
+  const directory=config.databaseDirectory??'data';
+  privatePath('/runtime',directory);
+  return createAccessManager(config,bindings,payload,path.join(root,directory));
+}
 export function createContainerPortal(payload,bindings,config,{root='/runtime',runtime}={}){
   const applications={};
   for(const [id,binding] of Object.entries(bindings)){
@@ -107,13 +113,21 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
     if(id==='vehicle-config')applications[id].headersForRequest=req=>({'x-config-proxy-key':config.vehicleSecret,'x-config-user':req.portalActor});
   }
   const sopProxy=bindings.sop?{port:bindings.sop.port,secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
-  const appAccess=compileAppAccess(config,bindings);
+  const appAccess=loadPortalAccess(payload,bindings,config,root);
   const server=createServer({root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview});
   const handler=server.listeners('request')[0];server.removeAllListeners('request');
   server.on('request',(request,response)=>{
     request.portalActor=trustedActor(request,config);
     if(!request.portalActor){response.writeHead(403,{'Content-Type':'text/plain'});response.end('Use the company authenticated gateway.');return;}
-    if(config.accountParentOrigin && request.url.split('?')[0]==='/config/apps.json'){
+    const pathname=request.url.split('?')[0];
+    if(pathname==='/api/planhub/access'){
+      if(appAccess?.manage)return void appAccess.manage(request,response);
+      request.resume();
+      response.writeHead(403,{'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8'});
+      response.end(JSON.stringify({error:'无权管理应用权限'}));
+      return;
+    }
+    if(config.accountParentOrigin && pathname==='/config/apps.json'){
       response.setHeader('PlanHub-Account-Parent-Origin',config.accountParentOrigin);
     }
     handler(request,response);

@@ -246,3 +246,61 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
     ::-webkit-scrollbar-thumb:hover { background: #a7b2c1; }
   }
 }
+
+/* Application permissions */
+.sidebar > #access-manage{flex:none;margin-top:auto;border:0}
+#access-manage:not(:hover){background:transparent}
+#access-manage:not([hidden]) + .nav-toggle{margin-top:0}
+.nav-open #access-manage{width:calc(100% - 16px)}
+#access-admin{width:min(772px,100% - 24px);height:min(466px,100dvh - 24px);max-width:none;max-height:none;border:0;border-radius:var(--radius);padding:0;box-shadow:0 18px 60px #0b0d1726;background:var(--surface);color:var(--ink)}
+#access-admin[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto}
+#access-admin::backdrop{background:#17223c52}
+#access-admin :is(button,input):focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.access-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#access-admin header,#access-admin footer{padding:12px 20px;gap:8px}
+#access-admin header{border-bottom:1px solid var(--line)}
+#access-admin footer{grid-row:4;border-top:1px solid var(--line);justify-content:flex-end}
+#access-admin h2{font-size:var(--type-title)}
+#access-admin h3{font-size:var(--type-section);overflow-wrap:anywhere}
+#access-close,#access-remove{border:0;background:none;min-height:var(--control-height);flex:none;border-radius:10px}
+#access-close{width:var(--control-height);display:grid;place-items:center;color:var(--muted)}
+#access-close:hover{background:var(--surface-soft);color:var(--ink)}
+#access-remove{color:var(--red);padding:0 8px}
+#access-remove:disabled{color:var(--muted)}
+#access-remove:hover:enabled{background:var(--red-soft)}
+#access-reload{margin-right:auto}
+#access-error{grid-row:3;color:var(--red);overflow-wrap:anywhere;max-height:18dvh;overflow:auto}
+#access-error:not(:empty){padding:8px 20px;background:var(--red-soft)}
+#access-loading,#access-empty{align-self:center;color:var(--muted);text-align:center}
+#access-editor{display:grid;grid-template-columns:280px minmax(0,1fr);min-height:0;overflow:auto}
+.access-accounts{display:flex;flex-direction:column;min-height:0;gap:12px;padding:20px 12px;background:var(--surface-soft);border-right:1px solid var(--line)}
+#access-form{display:flex;gap:8px}
+#access-search{min-width:0;flex:1;border:1px solid var(--control-border);border-radius:var(--control-radius);padding-inline:12px;color:var(--ink);background:var(--surface)}
+#access-search:hover{border-color:var(--control-hover)}
+#access-search::placeholder{color:var(--muted)}
+#access-members{overflow:auto;overscroll-behavior:contain}
+#access-members button{display:flex;align-items:center;gap:8px;min-height:44px;border:none;background:none;width:100%;text-align:left;border-radius:10px;padding:8px 10px;overflow-wrap:anywhere;color:var(--ink)}
+#access-members button:focus-visible{outline-offset:-2px}
+#access-members button:hover{background:var(--surface)}
+#access-members button[aria-pressed=true]{color:var(--accent-hover);background:var(--accent-soft);font-weight:600}
+#access-members small{margin-left:auto;flex:none;font-size:var(--type-note);font-weight:500;color:var(--muted)}
+.access-permissions{padding:16px 20px 20px;overflow:auto}
+.access-permissions .access-bar + .access-bar{margin:8px 0;color:var(--muted);font-size:13px}
+#access-count{font-variant-numeric:tabular-nums}
+#access-apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.access-permissions label{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:var(--control-height);padding:0 8px}
+.access-permissions input{flex:none;margin:0;width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+#access-apps label{min-height:46px;padding:6px 12px;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:var(--control-radius)}
+#access-apps label:has(:checked){color:var(--accent-hover);background:var(--accent-soft);border-color:transparent}
+#access-apps label:hover{border-color:var(--control-hover)}
+@media(max-width:640px){
+  #access-admin{height:min(688px,100dvh - 20px)}
+  #access-admin header,#access-admin footer{padding:8px 12px}
+  #access-editor{display:block}
+  .access-accounts{padding:12px;gap:8px;border:0;border-bottom:1px solid var(--line)}
+  #access-search{font-size:16px}
+  #access-members{max-height:96px}
+  .access-permissions{padding:8px 12px 12px}
+  .access-permissions .access-bar + .access-bar{margin:0 0 4px}
+  #access-apps label{padding-inline:8px}
+}

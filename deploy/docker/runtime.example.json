@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "accountParentOrigin": null,
+  "accessAdmins": [],
   "appAccess": [],
   "publicOrigin": "https://planhub.example.invalid",
   "listenAddress": "127.0.0.1",

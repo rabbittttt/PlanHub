@@ -11,9 +11,9 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=controls-20261212-3">
+  <link rel="stylesheet" href="./css/portal.css?v=access-admin-20261212">
   <script src="./js/frame-account.js?v=ui-polish-20261211"></script>
-  <script type="module" src="./js/portal.js?v=access-20261212"></script>
+  <script type="module" src="./js/portal.js?v=access-admin-20261212"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
@@ -83,6 +83,40 @@
       </section>
     </main>
   </div>
+  <dialog id="access-admin" aria-labelledby="access-title">
+    <header class="access-bar">
+      <h2 id="access-title">权限管理</h2>
+      <button id="access-close" aria-label="关闭" data-icon="close"></button>
+    </header>
+    <p id="access-loading" role="status">正在加载权限</p>
+    <div id="access-editor" hidden>
+      <section class="access-accounts" aria-label="成员账号">
+        <form id="access-form">
+          <input id="access-search" type="search" aria-label="搜索或添加账号" placeholder="搜索或添加账号" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button id="access-add" class="secondary-button" aria-label="添加账号">添加</button>
+        </form>
+        <div id="access-members"></div>
+        <p id="access-empty" hidden>无匹配账号</p>
+      </section>
+      <section class="access-permissions" aria-labelledby="access-account">
+        <div class="access-bar">
+          <h3 id="access-account"></h3>
+          <button id="access-remove">撤销权限</button>
+        </div>
+        <div class="access-bar">
+          <span>可访问应用 <span id="access-count"></span></span>
+          <label><input id="access-all" type="checkbox">全选</label>
+        </div>
+        <div id="access-apps"></div>
+      </section>
+    </div>
+    <p id="access-error" role="alert"></p>
+    <footer class="access-bar">
+      <button id="access-reload" class="secondary-button" hidden>重新载入</button>
+      <button id="access-cancel" class="secondary-button">取消</button>
+      <button id="access-save" class="primary-button" disabled>保存</button>
+    </footer>
+  </dialog>
   <div id="nav-tooltip" class="nav-tooltip" role="tooltip" hidden></div>
   <noscript><div class="noscript">请启用 JavaScript 以使用业务应用导航。</div></noscript>
 </body>

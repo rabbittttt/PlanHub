@@ -139,7 +139,7 @@
 
 ### 特殊情况
 
-- **应用访问。** 新网页交付后，在 B 的 [应用授权名单](deployment.md#按账号分配应用) 给成员分配应用 ID。整个应用前缀共用授权，接口、下载和新标签无需逐个登记。只用网关认证账号判定，前端消息不授予访问权。
+- **应用访问。** 新网页交付后，由管理员在[工作台权限管理](deployment.md#按账号分配应用)中勾选应用并保存。整个应用前缀共用授权，接口、下载和新标签无需逐个登记。只用网关认证账号判定，前端消息不授予访问权。
 - **操作人。** 外层系统在工作台 iframe 加载时，通过 `postMessage` 向工作台的准确来源发送 `{account, roleCode, roleName}`。工作台核对直接父窗口及来源，在 SOP 和车型配置子页加载或账号切换时向它们转发，两者用该账号记录操作人。直接在本机预览时使用 `local-debug`，正式服务等待外层账号。部署机可用 `accountParentOrigin` 固定父来源。公司入口的认证和可信代理设置见[部署手册第五步](deployment.md#第五步-从部门电脑验收)。
 - **服务归属。** 默认开发模式下，SOP 暂不可用时，首页和其他已正常启动的应用仍可打开。修复来源或配置后，开发门户每 60 秒重试 SOP。开发门户管理 `start` 登记的进程。确需独立运行的服务显式设 `start: null`，在登记用的 JSON 配置中同时填写 `healthExpected`（例如 `{"ok":true,"app":"capacity"}`），将登记信息保存为 `config.local/new-app.json`。更新已有 ID 时加 `"replace": true`。运行 `node scripts/register-app.mjs --config config.local/new-app.json --dry-run` 检查，通过后去掉 `--dry-run` 执行。批量配置中静态页加 `"release": {}`，动态页在 `release` 提供 `releasePath` 或 `build: {cwd, command, args}`，以及 `arguments` 和可选 `environment`；省略整个 `release` 时沿用旧的仅开发接入模式。独立 Python 启动器有额外入口时，可在 `standalone.entries` 或 `standalone.launchers` 登记相对 `start.cwd` 的路径，供 `停止独立网页.cmd` 识别。
 - **旧数据与缓存。** 仅在旧环境迁移时，先停服并备份。旧应用数据和共享目录分别用 [应用数据迁移工具](../scripts/migrate-storage.py) 和 [共享目录迁移工具](../scripts/migrate-shared.py) 核对计划。应用自行判断输入、规则或模板变更后是否重算；更新程序时沿用已核对的持久目录。
