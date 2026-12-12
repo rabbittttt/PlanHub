@@ -11,9 +11,9 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=access-admin-20261212">
+  <link rel="stylesheet" href="./css/portal.css?v=reconciliation-20261213">
   <script src="./js/frame-account.js?v=ui-polish-20261211"></script>
-  <script type="module" src="./js/portal.js?v=access-admin-20261212"></script>
+  <script type="module" src="./js/portal.js?v=reconciliation-20261213"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
@@ -41,13 +41,11 @@
           <header class="reconciliation-header">
             <div class="reconciliation-title-group">
               <h2 id="reconciliation-title">资料对账</h2>
-              <span class="reconciliation-batch"></span>
-            </div>
-            <div class="reconciliation-actions">
               <span class="reconciliation-status" role="status"></span>
-              <a class="reconciliation-link" href="#/app/sop" hidden>前往 SOP管理</a>
-              <button class="secondary-button reconciliation-retry" type="button" hidden>重试</button>
             </div>
+            <span class="reconciliation-batch"></span>
+            <a class="reconciliation-link" href="#/app/sop" hidden>前往 SOP管理</a>
+            <button class="secondary-button reconciliation-retry" type="button" hidden>重试</button>
           </header>
           <ul id="reconciliation-issues" hidden></ul>
           <button class="reconciliation-toggle" type="button" aria-controls="reconciliation-issues" aria-expanded="false" hidden></button>

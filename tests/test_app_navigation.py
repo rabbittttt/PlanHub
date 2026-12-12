@@ -235,6 +235,35 @@ class AppNavigationTests(unittest.TestCase):
         self.local_preview = True
         return '/custom-sop/api/reconcile/weekly/latest'
 
+    def test_home_reconciliation_compacts_only_consecutive_months(self):
+        detail = self.register_reconciliation()
+        months = ['2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05']
+        self.json_responses[detail] = {
+            'week_of': '2026-12-07', 'months': months, 'result': {'groups': [], 'issues': []}}
+        self.page.reload()
+        panel = self.page.locator('#reconciliation-panel')
+        batch = panel.locator('.reconciliation-batch')
+        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        self.assertEqual(batch.locator('time').get_attribute('datetime'), '2026-12-07')
+        self.assertEqual(batch.locator('span span').all_inner_texts(), ['2026-12 至 2027-05'])
+        for width in (1600, 390, 320):
+            self.page.set_viewport_size({'width': width, 'height': 844})
+            self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            status = panel.locator('[role=status]').bounding_box()
+            position = batch.bounding_box()
+            if width == 1600:
+                self.assertGreater(position['x'], status['x'] + status['width'])
+                self.assertLess(position['y'], status['y'] + status['height'])
+            else:
+                self.assertGreaterEqual(position['y'], status['y'] + status['height'])
+
+        months[:] = ['2027-03', '2027-01', '2026-12', '2027-01', '2027-04', '2027-07']
+        self.page.reload()
+        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        self.assertEqual(batch.locator('span span').all_inner_texts(),
+                         ['2026-12 至 2027-01', '2027-03 至 2027-04', '2027-07'])
+        self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth'))
+
     def test_home_reconciliation_displays_latest_issues_in_source_order(self):
         detail = self.register_reconciliation()
         key = 'sample-group'
@@ -309,6 +338,7 @@ class AppNavigationTests(unittest.TestCase):
         self.navigate('alpha')
         self.navigate('home')
         panel.get_by_text('本期暂无对账月份').wait_for()
+        self.assertEqual(panel.locator('.reconciliation-batch').inner_text(), '2026-12-07 周报')
         self.json_responses[detail] = None
         self.navigate('alpha')
         self.navigate('home')

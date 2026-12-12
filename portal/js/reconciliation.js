@@ -1,6 +1,35 @@
 const previewCount = 3;
 const severityLabels = { error: '异常', warning: '警告' };
 
+// Only join consecutive calendar months, including across December and January.
+function monthRanges(months) {
+  const number = month => Number(month.slice(0, 4)) * 12 + Number(month.slice(5));
+  const ranges = [];
+  for (const month of [...new Set(months)].sort()) {
+    const last = ranges.at(-1);
+    if (last && number(month) === number(last.end) + 1) last.end = month;
+    else ranges.push({start:month, end:month});
+  }
+  return ranges.map(({start, end}) => start === end ? start : start + ' 至 ' + end);
+}
+
+function renderBatch(batch, week, months) {
+  const date = document.createElement('time');
+  date.dateTime = week;
+  date.textContent = week + ' 周报';
+  batch.replaceChildren(date);
+  if (!months.length) return;
+  const periods = document.createElement('span');
+  periods.append('对账月份 ');
+  for (const range of monthRanges(months)) {
+    const value = document.createElement('span');
+    value.textContent = range;
+    if (periods.childElementCount) periods.append('、', document.createElement('wbr'));
+    periods.append(value);
+  }
+  batch.append(periods);
+}
+
 export function createReconciliationPanel(panel, sop, onDenied) {
   const find = selector => panel.querySelector(selector);
   const status = find('[role="status"]');
@@ -143,7 +172,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
         timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', hour12: false
       });
-      batch.textContent = week + ' 周报' + (months.length ? ' · 对账月份 ' + months.join('、') : '');
+      renderBatch(batch, week, months);
       renderRows();
       if (rows.length) setStatus(`${rows.length} 项异常`, 'warn');
       else if (months.length) setStatus('本期暂无异常', 'ok');
