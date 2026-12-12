@@ -57,7 +57,7 @@ def check_controls(page, doc, app_id):
             if not control.is_disabled():
                 primary = kind == "primary"
                 expect(control).to_have_css("background-color", "rgb(40, 89, 245)" if primary else "rgb(255, 255, 255)")
-                expect(control).to_have_css("border-top-color", "rgb(40, 89, 245)" if primary else "rgb(132, 144, 162)")
+                expect(control).to_have_css("border-top-color", "rgb(40, 89, 245)" if primary else "rgb(216, 222, 232)")
                 if kind != "field":
                     expect(control).to_have_css("font-weight", "600")
         except (AssertionError, Error) as exc:
