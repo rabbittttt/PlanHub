@@ -1,4 +1,4 @@
-"""Check the shared navigation design against a running workbench in Edge."""
+"""Check navigation or form controls against a running workbench in Edge."""
 import argparse
 import json
 import sys
@@ -26,8 +26,46 @@ SELECTED = "rgb(237, 242, 255)"
 ACCENT = "rgb(32, 73, 212)"
 
 
+# Test selectors stay here, never in the portal or proxy. Field frames may
+# contain a separate input. A toolbar can also collapse to icons on mobile.
+SAMPLES = {
+    "orderiq": {"#subjectSelect": "field"},
+    "forecast": {"#subjectSelect": "field"},
+    "leads": {"#refresh": "primary"},
+    "boutique": {"#refresh": "primary"},
+    "sop": {"#brand-filter": "field", "#refresh-btn": "secondary"},
+    "quicklook": {".workspace-header .search": "field", "#importButton": "primary", "#syncButton": "secondary"},
+    "vehicle-config": {"#brand": "field", "#import": "primary"},
+}
+
+
+def check_controls(page, doc, app_id):
+    # Reveal compact filters without selecting data or invoking an action.
+    toggle = {"quicklook": "#menuToggle", "vehicle-config": ".mobile-filter-toggle"}.get(app_id)
+    samples = SAMPLES[app_id]
+    if toggle and not doc.locator(next(iter(samples))).is_visible() and doc.locator(toggle).is_visible():
+        doc.locator(toggle).click()
+    page.mouse.move(0, 0)
+    height = "44px" if page.viewport_size["width"] <= 640 else "36px"
+    for selector, kind in samples.items():
+        control = doc.locator(selector)
+        try:
+            expect(control).to_be_visible(timeout=10000)
+            expect(control).to_have_css("height", height)
+            expect(control).to_have_css("border-radius", "8px")
+            expect(control).to_have_css("border-top-width", "1px")
+            if not control.is_disabled():
+                primary = kind == "primary"
+                expect(control).to_have_css("background-color", "rgb(40, 89, 245)" if primary else "rgb(255, 255, 255)")
+                expect(control).to_have_css("border-top-color", "rgb(40, 89, 245)" if primary else "rgb(132, 144, 162)")
+                if kind != "field":
+                    expect(control).to_have_css("font-weight", "600")
+        except (AssertionError, Error) as exc:
+            raise AssertionError(f"{selector} ({kind}): {exc}") from exc
+    return len(samples)
+
+
 def check_page(doc, title):
-    expect(doc.locator("body")).to_have_css("background-color", CANVAS)
     expect(title).to_have_css("font-size", "19px")
     expect(title).to_have_css("font-weight", "700")
     widths = doc.locator("html").evaluate("e => [e.scrollWidth, e.clientWidth]")
@@ -48,12 +86,23 @@ def check_keyboard_focus(page, control):
         raise AssertionError("导航控件缺少可见键盘焦点")
 
 
-def check_app(page, app_id):
+def check_app(page, app_id, *, controls=False):
     title, navigation = CONTROLS[app_id]
     page.locator(f'#app-nav [data-app="{app_id}"]').click()
     doc = page.frame_locator(f'iframe[data-app="{app_id}"]:visible')
     heading = doc.locator(title)
-    expect(heading).to_be_visible(timeout=20000)
+    # Wait for the child stylesheet, not just the first unstyled element.
+    expect(doc.locator("body")).to_have_css("background-color", CANVAS, timeout=20000)
+    if app_id == "sop" and doc.locator("html").evaluate("e => e.clientWidth <= 370"):
+        brand = doc.locator(".app-brand")
+        expect(brand).to_have_attribute("aria-label", heading.text_content().strip())
+        expect(brand.locator(":is(strong, .app-icon):visible").first).to_be_visible()
+    else:
+        expect(heading).to_be_visible(timeout=20000)
+    if controls:
+        count = check_controls(page, doc, app_id)
+        check_page(doc, heading)
+        return count
     nav = doc.locator(navigation)
     active = nav.locator('[aria-current="page"]')
     # Wait for the application to initialize its selection, before testing each navigation state.
@@ -147,6 +196,7 @@ def main():
     port = json.loads((ROOT / "integration/ports.json").read_text(encoding="utf-8"))["portal"]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default=f"http://127.0.0.1:{port}")
+    parser.add_argument("--controls", action="store_true", help="仅核对入口筛选框和按钮，不切换业务页签")
     args = parser.parse_args()
     failures = []
     with sync_playwright() as pw:
@@ -158,26 +208,30 @@ def main():
                 page.goto(args.url.rstrip("/") + "/#/home")
                 heading = page.locator("#home-title")
                 expect(heading).to_be_visible()
+                expect(page.locator("body")).to_have_css("background-color", CANVAS)
                 check_page(page, heading)
                 expect(heading).to_have_css("height", "64px")
                 entries = page.locator("#app-nav [data-app]").evaluate_all(
                     "links => links.filter(a => !a.querySelector('.nav-pending')).map(a => a.dataset.app)"
                 )
-                for app_id in CONTROLS:
+                checks = SAMPLES if args.controls else CONTROLS
+                for app_id in checks:
                     if app_id not in entries:
                         print(f"SKIP {width} {app_id}（当前门户未启用或未就绪）")
-                apps = [key for key in entries if key in CONTROLS]
+                apps = [key for key in entries if key in checks]
                 if not apps:
                     raise AssertionError("当前门户没有启用可检查的应用")
                 for key in entries:
-                    if key not in CONTROLS:
-                        print(f"SKIP {width} {key}（未登记导航控件）")
+                    if key not in checks:
+                        print(f"SKIP {width} {key}（未登记验收控件）")
                 for app_id in apps:
                     try:
-                        count = check_app(page, app_id)
+                        count = check_app(page, app_id, controls=args.controls)
                         print(f"PASS {width} {app_id} ({count})")
                     except (AssertionError, Error) as exc:
-                        failures.append(f"{width} {app_id}: {exc}")
+                        # Playwright can append an entire business table to the error.
+                        detail = str(exc).split("Aria snapshot:", 1)[0].strip()
+                        failures.append(f"{width} {app_id}: {detail}")
             except (AssertionError, Error) as exc:
                 failures.append(f"{width} 工作台: {exc}")
             finally:

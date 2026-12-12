@@ -11,9 +11,9 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=ui-polish-20261211">
+  <link rel="stylesheet" href="./css/portal.css?v=controls-20261212">
   <script src="./js/frame-account.js?v=ui-polish-20261211"></script>
-  <script type="module" src="./js/portal.js?v=ui-polish-20261211"></script>
+  <script type="module" src="./js/portal.js?v=controls-20261212"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
@@ -56,7 +56,7 @@
           <header class="calendar-heading">
             <div><h2 id="calendar-title">订单日历</h2><p class="calendar-month" aria-live="polite"></p></div>
             <div class="calendar-controls">
-              <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="calendar-retry" type="button" hidden>重试</button></div>
+              <div class="calendar-feedback"><span class="calendar-status" role="status"></span><button class="secondary-button calendar-retry" type="button" hidden>重试</button></div>
               <div class="calendar-nav" role="group" aria-label="选择月份">
                 <button type="button" data-month-step="-1" aria-label="上个月"><span data-icon="chevron-left"></span></button>
                 <button type="button" data-month-step="0">本月</button>
@@ -78,7 +78,7 @@
 
       <section id="app-view" class="app-view" hidden aria-labelledby="app-title">
         <h1 id="app-title" class="sr-only"></h1>
-        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><h2 id="frame-message"></h2><p id="frame-detail"></p><div id="frame-actions" class="frame-actions"><button id="retry-app" class="secondary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>
+        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><h2 id="frame-message"></h2><p id="frame-detail"></p><div id="frame-actions" class="frame-actions"><button id="retry-app" class="primary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>
       </section>
     </main>
   </div>

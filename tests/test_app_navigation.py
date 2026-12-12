@@ -508,6 +508,41 @@ class AppNavigationTests(unittest.TestCase):
         self.assertIn('业务服务暂不可用', self.page.locator('#frame-detail').inner_text())
         self.assertEqual(self.page.locator('iframe').count(), 0)
 
+    def test_control_styles_and_calendar_alignment_at_both_widths(self):
+        detail = self.register_reconciliation()
+        self.json_responses[detail] = None
+        self.status[detail] = 503
+        self.open_calendar([], [], catalog_status=503)
+        self.page.emulate_media(reduced_motion='reduce')
+        self.status['/alpha/'] = 503
+        for width, height in ((1440, 36), (390, 44)):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({'width': width, 'height': 900})
+                self.navigate('home')
+                self.page.mouse.move(0, 0)
+                for selector in ('.calendar-retry', '.reconciliation-retry', '.calendar-nav'):
+                    control = self.page.locator(selector)
+                    control.wait_for(state='visible')
+                    self.assertEqual(control.bounding_box()['height'], height)
+                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '8px')
+                nav = self.page.locator('.calendar-nav').bounding_box()
+                heading = self.page.locator('#calendar-title').bounding_box()
+                self.assertLess(heading['y'], nav['y'] + nav['height'])
+                self.assertLess(nav['y'], heading['y'] + heading['height'])
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+                self.navigate('alpha', ready=False)
+                retry = self.page.locator('#retry-app')
+                retry.wait_for(state='visible')
+                for control, bg in ((retry, 'rgb(40, 89, 245)'), (self.page.locator('#back-home'), 'rgb(255, 255, 255)')):
+                    self.assertEqual(control.bounding_box()['height'], height)
+                    self.assertEqual(control.evaluate('e => getComputedStyle(e).backgroundColor'), bg)
+                retry.hover()
+                self.assertEqual(retry.evaluate('e => getComputedStyle(e).backgroundColor'), 'rgb(32, 73, 212)')
+                retry.focus()
+                self.page.keyboard.press('Tab')
+                self.assertTrue(self.page.locator('#back-home').evaluate(
+                    "e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'"))
+
     def test_failure_retry_and_pending_do_not_reuse_failed_documents(self):
         self.status['/alpha/'] = 503
         self.navigate('alpha', ready=False)

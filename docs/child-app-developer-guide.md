@@ -86,7 +86,7 @@
 
 <a id="页面必须满足的约定"></a>
 
-**网页嵌入要求。** 图片、脚本、下载和 API 都应能从应用的公共前缀访问。网页允许同源 iframe 嵌入，响应不设置 `X-Frame-Options` 或 CSP 的 `frame-ancestors`，脚本不强制跳出 iframe。内嵌标题与图标由子项目按[内嵌业务页 UI 规范](ui-guidelines.md#内嵌业务页)处理。动态服务以前台方式监听可配置的本机端口。健康接口应在尚未导入业务数据时也返回 HTTP 200 和稳定的 JSON 或固定文本。开发与发布共用 64 KiB 上限，默认总时限 4 秒。确需匹配 HTML 片段时，在开发与发布绑定中显式设置 `healthTextMode: "contains"`。
+**网页嵌入要求。** 图片、脚本、下载和 API 都应能从应用的公共前缀访问。网页允许同源 iframe 嵌入，响应不设置 `X-Frame-Options` 或 CSP 的 `frame-ancestors`，脚本不强制跳出 iframe。标题、图标及导航由子项目按[内嵌业务页 UI 规范](ui-guidelines.md#内嵌业务页)处理。筛选区和操作区参照[筛选框与按钮](ui-guidelines.md#筛选框与按钮)，在原项目内实现。动态服务以前台方式监听可配置的本机端口。健康接口应在尚未导入业务数据时也返回 HTTP 200 和稳定的 JSON 或固定文本。开发与发布共用 64 KiB 上限，默认总时限 4 秒。确需匹配 HTML 片段时，在开发与发布绑定中显式设置 `healthTextMode: "contains"`。
 
 <a id="集中持久目录"></a>
 <a id="共享输入目录"></a>
@@ -124,7 +124,7 @@
 
 <a id="docker-contracts"></a>
 
-在具备全部已启用项目的开发工作区，提交通用配置前运行 `npm run check` 和 `npm test`。导航或界面有改动时，在开发门户核对桌面和手机宽度，并运行 `..\.venv\Scripts\python.exe -B scripts/check-app-styles.py`。新应用若提示未登记导航控件，补上实际标题和导航选择器后再检查。
+在具备全部已启用项目的开发工作区，提交通用配置前运行 `npm run check` 和 `npm test`。导航或界面有改动时，在开发门户核对桌面和手机宽度，并运行 `..\.venv\Scripts\python.exe -B scripts/check-app-styles.py`。加 `--controls` 可单独核对筛选框和按钮。新应用在这个验收脚本里登记标题、导航和典型控件选择器，运行时无需提供这些选择器。
 
 以后需要向 B 交付这个应用时，见[部署手册](deployment.md#新应用首次交付前的配置)。
 

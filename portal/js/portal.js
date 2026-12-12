@@ -410,7 +410,7 @@ async function boot() {
   } catch (error) {
     const title = element('h1', '', '工作空间暂时无法加载');
     const hint = element('p', '', location.protocol === 'file:' ? '请通过本地预览服务或 IIS 地址打开门户，不要直接双击 HTML 文件。' : `请检查应用配置后重试。${error.message}`);
-    const retry = element('button', 'secondary-button', '重新加载');
+    const retry = element('button', 'primary-button', '重新加载');
     retry.addEventListener('click', () => location.reload());
     $('boot-state').replaceChildren(title, hint, retry);
   }
