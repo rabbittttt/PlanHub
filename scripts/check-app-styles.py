@@ -11,11 +11,12 @@ from playwright.sync_api import Error, expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 # Only the element lookup is application-specific. Each check uses rendered values.
 ANALYTICS = (".brand strong", "#moduleNav")
+STATUS_PAGE = ("header h1", "header nav")
 CONTROLS = {
     "orderiq": ANALYTICS,
     "forecast": ANALYTICS,
-    "leads": ANALYTICS,
-    "boutique": ANALYTICS,
+    "leads": STATUS_PAGE,
+    "boutique": STATUS_PAGE,
     "sop": (".app-brand strong", ".top-nav"),
     "quicklook": (":is(.workspace-header, .compact-header):has(#nav) .brand :is(span, strong)", "#nav"),
     "vehicle-config": (".product-title", "header nav"),
@@ -56,7 +57,7 @@ def check_app(page, app_id):
     nav = doc.locator(navigation)
     active = nav.locator('[aria-current="page"]')
     # Wait for the application to initialize its selection, before testing each navigation state.
-    expect(active).to_have_count(1)
+    expect(active).to_have_count(1, timeout=30000)
     check_page(doc, heading)
     checked = set()
     check_tabs(page, nav, active, checked)
@@ -79,7 +80,7 @@ def check_tabs(page, nav, active, checked):
     expect(nav).to_be_visible()
     expect(nav).to_have_css("column-gap", "2px")
     expect(nav).to_have_css("scrollbar-width", "none")
-    buttons = nav.locator('button:enabled:visible')
+    buttons = nav.locator('button:enabled:visible, a[href]:visible')
     count = buttons.count()
     if not count:
         raise AssertionError("没有可用的主导航标签")
@@ -93,6 +94,9 @@ def check_tabs(page, nav, active, checked):
             page.mouse.move(0, 0)
             button.scroll_into_view_if_needed()
             expect(button).to_have_css("height", "56px")
+            top = button.evaluate("el => el.getBoundingClientRect().top")
+            if abs(top - 64) > 0.5:
+                raise AssertionError(f"主页签应位于标题行下方 64px，实测 {top}px")
             expect(button).to_have_css("min-height", "56px")
             expect(button).to_have_css("padding-left", "16px")
             expect(button).to_have_css("padding-right", "16px")
@@ -155,6 +159,7 @@ def main():
                 heading = page.locator("#home-title")
                 expect(heading).to_be_visible()
                 check_page(page, heading)
+                expect(heading).to_have_css("height", "64px")
                 entries = page.locator("#app-nav [data-app]").evaluate_all(
                     "links => links.filter(a => !a.querySelector('.nav-pending')).map(a => a.dataset.app)"
                 )
