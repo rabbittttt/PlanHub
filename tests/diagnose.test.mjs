@@ -37,6 +37,20 @@ test('fresh-clone gaps are reported independently without stopping at the first 
  assert.doesNotMatch(JSON.stringify(report),/DO_NOT_COPY_THIS_TOKEN|PRIVATE BUSINESS CONTENT/);
 });
 
+test('only a portal permission denial is excluded from page failures',async t=>{
+ const {root}=await fixture(t);
+ const fallback=await transport(root);
+ for(const denied of [true,false]){
+  const fetcher=(url,options)=>url.endsWith('/sop/')?
+   new Response(null,{status:403,headers:denied?{'PlanHub-Access-Denied':'1'}:{}}):fallback(url,options);
+  const report=await collectDiagnostics({root,fetcher,appIds:['sop']});
+  const [app]=report.applications;
+  assert.equal(app.page.status,403);
+  assert.equal(app.issues.length,denied?0:1);
+  assert.match(formatDiagnostics(report),denied?/本地调试账号未获应用授权/:/门户页面探测失败/);
+ }
+});
+
 test('diagnostics locate current service logs and retain the legacy fallback',async t=>{
  const {root}=await fixture(t);
  const oldLog=path.join('artifacts','service-quicklook-old','stderr.log');

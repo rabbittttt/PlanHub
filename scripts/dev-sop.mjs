@@ -10,6 +10,7 @@ import net from 'node:net';
 import {parseArgs} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createServer,drainServer} from './dev-server.mjs';
+import {createAccessManager} from './access-admin.mjs';
 import {resolveSopPython} from './sop-python.mjs';
 import {isAppEnabled,loadAppIntegrations,loadSharedDataRoot,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {startAppServices,serviceHealthy} from './app-services.mjs';
@@ -232,6 +233,26 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
   }
 }
 
+function developmentAccess(root,dataRoot,applications,sopEnabled) {
+  const payload=path.join(root,'portal');
+  // Backend-only integration fixtures have no UI or permission editor.
+  if(!existsSync(path.join(payload,'config','apps.json')))return {};
+  const actor='local-debug';
+  const bindings=sopEnabled?{...applications,sop:{}}:applications;
+  const apps=Object.keys(bindings);
+  const appAccess=createAccessManager({
+    accessAdmins:[actor],appAccess:apps.length?[{accounts:[actor],apps}]:[],
+    proxySecret:crypto.randomBytes(32)
+  },bindings,payload,path.join(dataRoot,'database'),{development:true});
+  function resolveActor(request){
+    const {remoteAddress,localPort}=request.socket;
+    const suffix=localPort===80?'':':'+localPort;
+    if(remoteAddress!=='127.0.0.1'||request.headersDistinct.host?.length!==1)return null;
+    return ['127.0.0.1'+suffix,'localhost'+suffix].includes(request.headers.host.toLowerCase())?actor:null;
+  }
+  return {appAccess,resolveActor};
+}
+
 export async function runPreview(args=process.argv.slice(2),options={}) {
   const root=options.root||ROOT;
   const values=previewOptions(args,{root});
@@ -250,7 +271,8 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
   const bindings=structuredClone(applications);
   // Capture the managed apps before they start. A later SOP retry must not
   // accept source changes made after these processes were started.
-  const code=await developmentCode(bindings);
+  const dataRoot=await loadPersistentDataRoot(root,{env:runtimeEnv})??path.resolve(root,'..','工作台数据');
+  const code={...await developmentCode(bindings),dataRoot};
   async function resolveSop() {
     if(!sopEnabled)return {configId:await configurationId({port},bindings,null,code)};
     const settings=await resolvePreviewSettings(args,options);
@@ -266,7 +288,9 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
     try {
       if(sopEnabled){
         const session=await fetch('http://127.0.0.1:'+port+'/sop/api/session',{signal:AbortSignal.timeout(2000)});
-        await session.arrayBuffer();if(!session.ok)throw new Error('SOP');
+        await session.arrayBuffer();
+        const denied=session.status===403&&session.headers.get('PlanHub-Access-Denied')==='1';
+        if(!session.ok&&!denied)throw new Error('SOP');
       }
       for(const [id,app] of Object.entries(applications))if(app.type==='proxy'&&!await serviceHealthy(app))throw new Error(id);
     }catch(error){throw new Error('门户已运行，但后端尚未响应（'+error.message+'）；请运行“停止本地门户.cmd”后重新启动。');}
@@ -315,7 +339,8 @@ export async function runPreview(args=process.argv.slice(2),options={}) {
     }
   }
   const sopProxy=sopEnabled?{port:backendPort,secret,user:()=>userHeader,available:()=>sopReady}:null;
-  const server=createServer({root,applications,runtime,localPreview:true,sopProxy});
+  const access=developmentAccess(root,dataRoot,applications,sopEnabled);
+  const server=createServer({root,applications,runtime,localPreview:true,sopProxy,...access});
   Object.defineProperty(runtime.identity,'unavailableApps',{enumerable:true,get:()=>[
     ...(sopEnabled&&!sopReady?['sop']:[]),...Object.keys(applications).filter(id=>applications[id].startupUnavailable)
   ]});

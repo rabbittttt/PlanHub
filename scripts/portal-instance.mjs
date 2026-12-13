@@ -31,7 +31,7 @@ async function sopBackendCode(sourceRoot){
 // Fingerprint only the code used by the dev service. Publishing helpers
 // need not invalidate a healthy local instance.
 const DEV_MODULES=[
-  'start-local','dev-sop','dev-server','app-integrations','app-services','portal-instance',
+  'start-local','dev-sop','dev-server','app-access','access-admin','app-integrations','app-services','portal-instance',
   'sop-python','health-check','service-process','service-ports','proxy-request'
 ];
 

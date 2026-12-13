@@ -64,8 +64,8 @@ async function readUpdate(request) {
   return JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks)));
 }
 
-export function createAccessManager(config, bindings, payload, database) {
-  const filename = path.join(database, 'planhub', 'access.json');
+export function createAccessManager(config, bindings, payload, database, {development = false} = {}) {
+  const filename = path.join(database, 'planhub', development ? 'access.local.json' : 'access.json');
   const saved = readSaved(filename);
   if (saved === null && !config.accessAdmins?.length) {
     return compileAppAccess(config, bindings);
@@ -96,12 +96,15 @@ export function createAccessManager(config, bindings, payload, database) {
     };
     const listing = () => send(200, {revision, apps, admins:config.accessAdmins, members:policy.members()});
     if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
-    if (request.method === 'GET') return listing();
-    if (request.method !== 'PUT') return send(405, {error:'请求方式不支持'});
-    if (request.headers.origin !== config.publicOrigin ||
-        (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')) {
+    // The development listener validates both the loopback peer and Host before routing.
+    const origin = development ? 'http://' + request.headers.host.toLowerCase() : config.publicOrigin;
+    const site = request.headers['sec-fetch-site'];
+    const checkOrigin = request.method === 'PUT' || request.headers.origin !== undefined;
+    if ((checkOrigin && request.headers.origin !== origin) || (site && site !== 'same-origin')) {
       return send(403, {error:'请求来源不符'});
     }
+    if (request.method === 'GET') return listing();
+    if (request.method !== 'PUT') return send(405, {error:'请求方式不支持'});
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
       return send(415, {error:'请使用 JSON 格式提交'});
     }

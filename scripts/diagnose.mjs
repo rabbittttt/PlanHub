@@ -27,7 +27,11 @@ async function httpCheck(url,{method='GET',keys=null,timeoutMs=2500,fetcher=fetc
       const missing=keys.filter(key=>!body||!Object.hasOwn(body,key));
       return result({ok:missing.length===0,status:response.status,...(missing.length?{reason:'MISSING_HEALTH_KEYS',missing}:{})});
     }
-    await response.arrayBuffer();return result({ok:response.ok,status:response.status});
+    await response.arrayBuffer();
+    if(response.status===403&&response.headers.get('PlanHub-Access-Denied')==='1'){
+      return result({ok:false,status:403,accessDenied:true,reason:'本地调试账号未获应用授权'});
+    }
+    return result({ok:response.ok,status:response.status});
   }catch(error){return result({ok:false,reason:['TimeoutError','AbortError'].includes(error.name)?'TIMEOUT':error.cause?.code||error.code||'CONNECTION_FAILED'});}
 }
 async function declaredPackages(directory){
@@ -95,7 +99,7 @@ export async function collectDiagnostics({root=ROOT,port,appIds,fetcher=fetch,ru
       const binding=integrations[app.id];
       // Check the lightweight page before a slow business API can add scan load.
       result.page=await httpCheck(origin+app.url,{method:'HEAD',timeoutMs:binding?.type==='proxy'?(binding.healthTimeoutMs??5000):2500,fetcher});
-      if(!result.page.ok&&![405,501].includes(result.page.status))result.issues.push('门户页面探测失败：'+(result.page.reason||'HTTP '+result.page.status));
+      if(!result.page.ok&&!result.page.accessDenied&&![405,501].includes(result.page.status))result.issues.push('门户页面探测失败：'+(result.page.reason||'HTTP '+result.page.status));
       if(binding?.type==='static'){
         result.type='static';result.checks.push(await location(binding.root,true));result.checks.push(await location(path.join(binding.root,binding.entry)));
         for(const item of binding.publicPaths.filter(p=>p!==binding.entry)){
@@ -141,7 +145,7 @@ export function formatDiagnostics(report){
   for(const app of report.applications){
     lines.push('\n['+app.name+'] '+(app.note|| (app.issues.length?'未通过':'已检查')));
     for(const check of app.checks)lines.push('  '+(check.ok?'存在 ':'缺少 ')+check.path);
-    if(app.page)lines.push('  页面：'+app.page.method+' '+(app.page.status||app.page.reason)+'；耗时 '+app.page.elapsedMs+'ms；时限 '+app.page.timeoutMs+'ms');
+    if(app.page)lines.push('  页面：'+app.page.method+' '+(app.page.status||app.page.reason)+(app.page.accessDenied?'（'+app.page.reason+'）':'')+'；耗时 '+app.page.elapsedMs+'ms；时限 '+app.page.timeoutMs+'ms');
     if(app.backend)lines.push('  后端：'+(app.backend.status||app.backend.reason)+(app.backend.reason?' '+app.backend.reason:'')+'；探针 '+app.backend.path);
     for(const check of app.dataChecks||[])lines.push('  '+check.name+'：'+(check.status||check.reason)+(check.reason==='TIMEOUT'?'（'+check.timeoutMs+'ms 内未完成，不等于服务未启动）':''));
     if(app.python)lines.push('  Python：'+(app.python.version||app.python.reason)+'；已声明依赖仅检查安装情况，不代替版本兼容验证');

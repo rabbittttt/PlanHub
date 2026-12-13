@@ -114,25 +114,10 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   }
   const sopProxy=bindings.sop?{port:bindings.sop.port,secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
   const appAccess=loadPortalAccess(payload,bindings,config,root);
-  const server=createServer({root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview});
-  const handler=server.listeners('request')[0];server.removeAllListeners('request');
-  server.on('request',(request,response)=>{
-    request.portalActor=trustedActor(request,config);
-    if(!request.portalActor){response.writeHead(403,{'Content-Type':'text/plain'});response.end('Use the company authenticated gateway.');return;}
-    const pathname=request.url.split('?')[0];
-    if(pathname==='/api/planhub/access'){
-      if(appAccess?.manage)return void appAccess.manage(request,response);
-      request.resume();
-      response.writeHead(403,{'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8'});
-      response.end(JSON.stringify({error:'无权管理应用权限'}));
-      return;
-    }
-    if(config.accountParentOrigin && pathname==='/config/apps.json'){
-      response.setHeader('PlanHub-Account-Parent-Origin',config.accountParentOrigin);
-    }
-    handler(request,response);
+  return createServer({
+    root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,
+    resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
   });
-  return server;
 }
 export function releaseSopGateway(spec,publicOrigin){
   return {base_path:'/sop',public_origin:publicOrigin,proxy_secret_env:'SOP_LOCAL_RELEASE_SECRET',allow_writes:true,data_dir:spec.data,source_dir:path.join(spec.shared,'订单汇总'),vehicle_rules_db:spec.vehicleRulesDb,plan_file:path.join(spec.shared,'SOP计划/SOP计划维护.xlsx')};

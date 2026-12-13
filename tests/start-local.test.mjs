@@ -7,7 +7,7 @@ import {stopPortal} from '../scripts/portal-instance.mjs';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {mkdtemp,mkdir,writeFile,realpath,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,realpath,rm} from 'node:fs/promises';
 import os from 'node:os';
 import {runPreview,previewOptions} from '../scripts/dev-sop.mjs';
 import {readServicePorts} from '../scripts/service-ports.mjs';
@@ -104,8 +104,8 @@ async function fixturePortal(t,apps,options={}){
     await rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   });
   for(const dir of ['portal/config','integration'])await mkdir(path.join(root,dir),{recursive:true});
-  const entries=Object.keys(apps).map(id=>({id,enabled:true}));
-  await writeFile(path.join(root,'portal/config/apps.json'),JSON.stringify({groups:[{apps:[...entries,{id:'sop',enabled:false}]}]}));
+  const entries=Object.keys(apps).map(id=>({id,name:id,enabled:true,status:'ready',url:'/'+id+'/'}));
+  await writeFile(path.join(root,'portal/config/apps.json'),JSON.stringify({platform:{name:'Fixture',defaultApp:'home'},groups:[{id:'reports',name:'Reports',apps:[...entries,{id:'sop',enabled:false}]}]}));
   await writeFile(path.join(root,'integration/apps.json'),JSON.stringify({applications:apps,dataRoot:'./data'}));
   const config={root,...options,env:{PLANHUB_DATA_ROOT:'./data'}};
   server=await runPreview(args,config);
@@ -119,6 +119,62 @@ async function external(t,respond){
   return {type:'proxy',target:'http://127.0.0.1:'+upstream.address().port,stripPrefix:true,rootRoutes:[],
     healthPath:'/health',healthKeys:['id'],healthExpected:{id:'fixture'},start:null};
 }
+
+test('local-debug can edit development grants, lose and recover app access without changing release permissions',async t=>{
+  const app=await external(t,(req,res)=>res.end(req.url==='/health'?'{"id":"fixture"}':'ready'));
+  const {root,origin}=await fixturePortal(t,{external:app});
+  const endpoint=origin+'/api/planhub/access';
+  const registry=async()=>{
+    const response=await fetch(origin+'/config/apps.json');
+    assert.equal(response.status,200);
+    const {platform,groups}=await response.json();
+    assert.equal(platform.canManageAccess,true);
+    assert.ok(platform.accessScope);
+    return groups.flatMap(group=>group.apps.map(app=>app.id));
+  };
+  const list=async()=>{
+    const response=await fetch(endpoint);
+    assert.equal(response.status,200);
+    const data=await response.json();
+    assert.deepEqual(data.admins,['local-debug']);
+    assert.deepEqual(data.apps.map(app=>app.id),['external']);
+    return data;
+  };
+  const save=(revision,members,source=origin)=>fetch(endpoint,{
+    method:'PUT',headers:{Origin:source,'Content-Type':'application/json'},
+    body:JSON.stringify({revision,members})
+  });
+
+  assert.deepEqual(await registry(),['external']);
+  assert.equal((await fetch(origin+'/external/')).status,200);
+  const initial=await list();
+  const debug={account:'local-debug',apps:['external']};
+  const other={account:'DEPT\\member',apps:['external']};
+  assert.deepEqual(initial.members,[debug]);
+  const untrusted=await new Promise((resolve,reject)=>{
+    http.get(endpoint,{headers:{Host:'other.example.invalid'}},res=>{
+      res.resume();
+      resolve(res.statusCode);
+    }).on('error',reject);
+  });
+  assert.ok([400,403].includes(untrusted));
+  assert.equal((await save(initial.revision,[],'https://other.example.invalid')).status,403);
+  assert.equal((await save(initial.revision,[other])).status,200);
+  assert.deepEqual(await registry(),[]);
+  const denied=await fetch(origin+'/external/');
+  assert.equal(denied.status,403);
+  assert.equal(denied.headers.get('PlanHub-Access-Denied'),'1');
+  const restricted=await list();
+  assert.deepEqual(restricted.members,[other]);
+  const directory=path.join(root,'data','database','planhub');
+  const stored=JSON.parse(await readFile(path.join(directory,'access.local.json'),'utf8'));
+  assert.deepEqual(stored.members,[other]);
+  assert.equal((await save(restricted.revision,[debug,other])).status,200);
+  assert.deepEqual(await registry(),['external']);
+  assert.equal((await fetch(origin+'/external/')).status,200);
+  assert.deepEqual((await list()).members,[debug,other]);
+  await assert.rejects(readFile(path.join(directory,'access.json')),{code:'ENOENT'});
+});
 
 test('external identity is checked again after initial failure and a disabled SOP has no startup or reuse dependency',{timeout:15000},async t=>{
   let identity='wrong',forwarded=0;

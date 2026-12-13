@@ -51,8 +51,11 @@ export function drainServer(server, {timeoutMs=30000, onTimeout=()=>console.warn
   return drained;
 }
 
-/** Shared router. The release gateway supplies the authenticated actor and app policy. */
-export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null, runtime = null, appAccess = null, localPreview = false } = {}) {
+/** Actor selection belongs to the launcher. The preview UI flag never grants access. */
+export function createServer({
+  root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null,
+  runtime = null, appAccess = null, resolveActor = null, accountParentOrigin = null, localPreview = false
+} = {}) {
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
   return http.createServer(async (request, response) => {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -63,12 +66,27 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
       response.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length, ...extra });
       response.end(request.method === 'HEAD' ? undefined : body);
     };
+    if (resolveActor) {
+      request.portalActor = resolveActor(request);
+      if (!request.portalActor) {
+        request.resume();
+        return send(403, 'Use the company authenticated gateway.');
+      }
+    }
     let parsed;
     try { parsed = parseRequestPath(request.url); } catch { return send(400, 'Invalid or private request path'); }
     const { pathname, parts } = parsed;
     // Preserve escaped path characters and the original query when adding the slash.
     const directoryLocation = () => request.url.replace(/^[^?]*/, rawPath => rawPath + '/');
-    if (localPreview && pathname === '/config/apps.json') headers['PlanHub-Local-Preview'] = '1';
+    if (pathname === '/api/planhub/access') {
+      if (appAccess?.manage) return appAccess.manage(request, response);
+      request.resume();
+      return send(403, JSON.stringify({error:'无权管理应用权限'}), {'Content-Type':'application/json; charset=utf-8'});
+    }
+    if (pathname === '/config/apps.json') {
+      if (localPreview) headers['PlanHub-Local-Preview'] = '1';
+      if (accountParentOrigin) headers['PlanHub-Account-Parent-Origin'] = accountParentOrigin;
+    }
     if (handlePortalControl(request, response, runtime, pathname)) return;
     const proxyEntry = Object.entries(applications || {}).find(([id, app]) => app.type === 'proxy' && (parts[0] === id || app.rootRoutes.includes(pathname)));
     const configured = applications?.[parts[0]];
@@ -78,7 +96,7 @@ export function createServer({ root = PROJECT_ROOT, portalRoot = path.join(root,
     if (appAccess && appId) {
       if (!appAccess.allows(request.portalActor, appId)) {
         request.resume();
-        return send(403, 'Access denied');
+        return send(403, 'Access denied', {'PlanHub-Access-Denied':'1'});
       }
       headers['Cache-Control'] = 'private, no-store';
       response.setHeader('Cache-Control', headers['Cache-Control']);

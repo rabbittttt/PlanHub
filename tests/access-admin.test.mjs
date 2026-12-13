@@ -96,7 +96,7 @@ test('management is separate from app grants and never trusts a client-supplied 
   assert.ok(!regular.platform.canManageAccess);
   assert.doesNotMatch(JSON.stringify(regular),/owner|analyst|accessAdmins|members/i);
   const claimed={'Sop-Frame-Identity':encodeURIComponent(JSON.stringify({account:owner,roleCode:'admin'}))};
-  for(const actor of [member,'OTHER\\owner']){
+  for(const actor of [member,'OTHER\\owner','local-debug']){
     for(const body of [undefined,{revision:state.revision,members:[]}]){
       const res=await request(actor,endpoint,body,claimed);
       assert.equal(res.status,403);
