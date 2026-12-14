@@ -200,8 +200,8 @@ class AppNavigationTests(unittest.TestCase):
         home = self.page.locator('#home-view')
         home.wait_for(state='visible')
         self.assertEqual(home.get_by_role('heading', level=1).inner_text(), self.config['platform']['name'])
-        self.assertEqual(home.get_by_role('heading', level=2).all_inner_texts(), ['资料对账', '订单日历', '应用入口'])
-        self.assertIn('SOP管理暂不可用', home.get_by_role('region', name='资料对账').inner_text())
+        self.assertEqual(home.get_by_role('heading', level=2).all_inner_texts(), ['异常对账', '订单日历', '应用入口'])
+        self.assertIn('SOP管理暂不可用', home.get_by_role('region', name='异常对账').inner_text())
         directory = home.get_by_role('navigation', name='应用入口')
         items = directory.get_by_role('listitem')
         self.assertEqual(items.all_inner_texts(),
@@ -276,7 +276,7 @@ class AppNavigationTests(unittest.TestCase):
             'groups': [{'key': key, 'model': '测试车型', 'period': '2026-12'}], 'issues': issues,
         }}
         self.page.reload()
-        panel = self.page.get_by_role('region', name='资料对账')
+        panel = self.page.get_by_role('region', name='异常对账')
         panel.get_by_text('核对项0', exact=True).wait_for()
         self.assertIn('2026-12-07 周报', panel.inner_text())
         self.assertIn('对账月份 2026-12、2027-02', panel.inner_text())
@@ -314,7 +314,7 @@ class AppNavigationTests(unittest.TestCase):
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {'groups': [], 'issues': []}}
         self.status[detail] = 503
         self.page.reload()
-        panel = self.page.get_by_role('region', name='资料对账')
+        panel = self.page.get_by_role('region', name='异常对账')
         panel.get_by_text('暂时无法读取核对结果', exact=False).wait_for()
         self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'error')
         self.assertNotIn('本期暂无异常', panel.inner_text())
@@ -384,7 +384,7 @@ class AppNavigationTests(unittest.TestCase):
             document.body.append(frame);
         }""")
         workbench = self.page.locator('#portal').element_handle().content_frame()
-        panel = workbench.get_by_role('region', name='资料对账')
+        panel = workbench.get_by_role('region', name='异常对账')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
         self.assertEqual(self.counts['GET', detail], 0)
         send = """account => document.querySelector('#portal').contentWindow.postMessage(
