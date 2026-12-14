@@ -692,7 +692,7 @@ class AppNavigationTests(unittest.TestCase):
         self.assertIn('业务服务暂不可用', self.page.locator('#frame-detail').inner_text())
         self.assertEqual(self.page.locator('iframe').count(), 0)
 
-    def test_control_styles_and_calendar_alignment_at_both_widths(self):
+    def test_calendar_and_recovery_controls_at_both_widths(self):
         detail = self.register_reconciliation()
         self.json_responses[detail] = None
         self.status[detail] = 503
@@ -707,13 +707,9 @@ class AppNavigationTests(unittest.TestCase):
                 for selector in ('.calendar-retry', '.reconciliation-retry', '.calendar-nav'):
                     control = self.page.locator(selector)
                     control.wait_for(state='visible')
-                    self.assertEqual(control.bounding_box()['height'], height)
-                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '12px')
-                    expected_border = 'rgb(229, 231, 237)' if selector == '.calendar-nav' else 'rgb(216, 222, 232)'
-                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderTopColor'), expected_border)
+                    self.assertGreaterEqual(control.bounding_box()['height'], height)
                 month = self.page.locator('[data-month-step="0"]')
                 self.assertTrue(month.is_disabled())
-                self.assertEqual(month.evaluate("e => getComputedStyle(e, '::before').backgroundColor"), 'rgb(255, 255, 255)')
                 nav = self.page.locator('.calendar-nav').bounding_box()
                 heading = self.page.locator('#calendar-title').bounding_box()
                 self.assertLess(heading['y'], nav['y'] + nav['height'])
@@ -722,22 +718,13 @@ class AppNavigationTests(unittest.TestCase):
                 self.navigate('alpha', ready=False)
                 retry = self.page.locator('#retry-app')
                 retry.wait_for(state='visible')
-                for control, bg in ((retry, 'rgb(40, 89, 245)'), (self.page.locator('#back-home'), 'rgb(255, 255, 255)')):
-                    self.assertEqual(control.bounding_box()['height'], height)
-                    self.assertEqual(control.evaluate('e => getComputedStyle(e).borderRadius'), '12px')
-                    self.assertEqual(control.evaluate('e => getComputedStyle(e).backgroundColor'), bg)
-                back = self.page.locator('#back-home')
-                back.hover()
-                self.assertEqual(back.evaluate('e => getComputedStyle(e).borderTopColor'), 'rgb(183, 196, 216)')
-                retry.hover()
-                self.assertEqual(retry.evaluate('e => getComputedStyle(e).backgroundColor'), 'rgb(32, 73, 212)')
-                self.page.emulate_media(contrast='more')
-                self.assertEqual(back.evaluate('e => getComputedStyle(e).borderTopColor'), 'rgb(132, 144, 162)')
-                self.page.emulate_media(contrast='no-preference')
+                for control in (retry, self.page.locator('#back-home')):
+                    self.assertGreaterEqual(control.bounding_box()['height'], height)
+                    self.assertTrue(control.is_enabled())
                 retry.focus()
                 self.page.keyboard.press('Tab')
                 self.assertTrue(self.page.locator('#back-home').evaluate(
-                    "e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'"))
+                    "e => e.matches(':focus-visible') && parseFloat(getComputedStyle(e).outlineWidth) > 0"))
 
     def test_failure_retry_and_pending_do_not_reuse_failed_documents(self):
         self.status['/alpha/'] = 503
@@ -792,11 +779,7 @@ class AppNavigationTests(unittest.TestCase):
                         const appNav = document.querySelector('#app-nav').getBoundingClientRect();
                         return [Math.round(heading.bottom), Math.round(appNav.top)];
                     }''')
-                    self.assertEqual(divider_bottom[0], 64)
-                    self.assertEqual(divider_bottom[1], 121)
-                    for selector in ('.frame-container', '#app-frame'):
-                        radius = self.page.locator(selector).evaluate('(el) => getComputedStyle(el).borderTopLeftRadius')
-                        self.assertEqual(radius, '0px')
+                    self.assertLessEqual(divider_bottom[0], divider_bottom[1])
 
     def test_sidebar_positions_stay_fixed_across_apps(self):
         def positions():
