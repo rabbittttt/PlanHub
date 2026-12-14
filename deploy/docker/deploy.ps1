@@ -12,7 +12,10 @@ $package=(Get-Item -LiteralPath $PSScriptRoot).FullName
 if($Action -in @('Prepare','Start','Stop')){Write-Host '正在校验发布包清单和程序文件…'}
 $manifest=Read-Delivery $package
 if($Action -eq 'Validate'){return $manifest}
+$selective=$null -ne $manifest.PSObject.Properties['selective'] -and $manifest.selective
+if($selective -and $Action -eq 'Prepare'){throw '选择更新包不能初始化运行目录。首次部署请使用 0 或 1 整套包，已运行的 Docker 直接使用 build-docker.cmd 和 start-docker.cmd。'}
 $runtime=Get-DeliveryRuntime $package $RuntimeDirectory
+if($selective -and -not (Test-Path -LiteralPath (Join-Path $runtime 'config.json') -PathType Leaf)){throw '选择更新包需要已运行的整套 Docker 服务。首次部署请使用 0 或 1 整套包。'}
 if($Action -in @('Prepare','Start','Stop')){Write-Host ('发布包校验通过，正在核对运行目录：'+$runtime)}
 function New-Secret {
     $bytes=New-Object byte[] 32;$rng=[Security.Cryptography.RandomNumberGenerator]::Create()
@@ -135,8 +138,14 @@ try {
     $configHash=(Get-FileHash -LiteralPath $configFile).Hash
     $state=$null;if(Test-Path -LiteralPath $stateFile){$state=Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8|ConvertFrom-Json}
     if(-not $wholeStack){
-        if($null -eq $state -or -not $state.running){throw 'First deployment requires all applications (selection 0 or 1 on A).'}
+        if($null -eq $state -or $state.running -isnot [bool] -or -not $state.running){throw 'First deployment requires all applications (selection 0 or 1 on A).'}
         if($state.configHash -cne $configHash -or $state.contractHash -cne $manifest.contractHash){throw 'Runtime configuration or startup contracts changed. Use a complete package.'}
+        if($selective){
+            $bindings=ConvertFrom-DeliveryJson (Get-Content -LiteralPath (Join-Path $package 'bindings.json') -Raw -Encoding UTF8) 'bindings.json'
+            $expected=@($bindings.PSObject.Properties.Name)
+            if(@($state.applications).Count -ne $expected.Count -or @($expected|Where-Object {$_ -cnotin $state.applications}).Count){throw 'Installed applications differ. Use a complete package.'}
+            if(-not $state.PSObject.Properties['versions'] -or @($expected|Where-Object {-not $state.versions.PSObject.Properties[$_] -or -not $state.versions.$_}).Count){throw 'Installed versions are incomplete. Use a complete package.'}
+        }
         $networkId=Invoke-DeliveryDocker -Arguments @('ps','-aq','--filter','label=com.docker.compose.project=planhub','--filter','label=com.docker.compose.service=network') -Capture
         if(-not $networkId){throw 'The shared network service is not running. Use a complete package.'}
         $network=@(ConvertFrom-DeliveryJson (Invoke-DeliveryDocker -Arguments @('inspect',$networkId) -Capture) 'docker inspect')[0]

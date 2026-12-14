@@ -45,13 +45,18 @@ export async function deliveryFiles(root){
   }
   await visit(root);return result.sort();
 }
+export async function enabledApplicationIds(registryPath){
+  const registry=await readJson(registryPath);
+  const ids=['planhub',...registry.groups.flatMap(group=>group.apps).filter(app=>app.enabled).map(app=>app.id)];
+  if(new Set(ids).size!==ids.length||ids.some(id=>!/^[a-z][a-z0-9-]{0,39}$/.test(id)||id==='network'))throw new Error('Invalid or duplicate enabled portal application');
+  return ids;
+}
 export async function validateReleases(releases,{complete=false}={}){
   if(!Object.keys(releases).length)throw new Error('No releases supplied');
   if(complete){
     if(!releases.planhub)throw new Error('Complete delivery requires planhub');
-    const registry=await readJson(path.join(releases.planhub.payload,'config/apps.json'));
-    const expected=['planhub',...registry.groups.flatMap(group=>group.apps).filter(app=>app.enabled).map(app=>app.id)].sort();
-    if(new Set(expected).size!==expected.length||expected.join('|')!==Object.keys(releases).sort().join('|'))throw new Error('Incomplete delivery: releases must exactly match enabled portal applications');
+    const expected=await enabledApplicationIds(path.join(releases.planhub.payload,'config/apps.json'));
+    if(expected.sort().join('|')!==Object.keys(releases).sort().join('|'))throw new Error('Incomplete delivery: releases must exactly match enabled portal applications');
   }
 }
 export function validateBindings(bindings,releases){
@@ -73,7 +78,9 @@ export async function validateDelivery(packageRoot,{requireComplete=false}={}){
   const manifest=await readJson(path.join(root,'delivery.json'));
   if(manifest.schemaVersion!==DELIVERY_SCHEMA||manifest.platform!==DELIVERY_PLATFORM||typeof manifest.complete!=='boolean'||(requireComplete&&!manifest.complete))throw new Error('Use a complete current delivery folder (selection 0 or 1) for local preview.');
   const runtimeMode=manifest.runtimeMode??'included';
-  if(!['included',manifest.complete?'reuse':'none'].includes(runtimeMode))throw new Error('Invalid Windows runtime mode.');
+  if(manifest.selective!==undefined){
+    if(manifest.selective!==true||manifest.complete||runtimeMode!=='reuse')throw new Error('Invalid selective delivery mode.');
+  }else if(!['included',manifest.complete?'reuse':'none'].includes(runtimeMode))throw new Error('Invalid Windows runtime mode.');
   if(!Array.isArray(manifest.applications)||!manifest.applications.length||new Set(manifest.applications).size!==manifest.applications.length||manifest.applications.some(id=>!/^[a-z][a-z0-9-]{0,39}$/.test(id)||id==='network'))throw new Error('Invalid delivery application set');
   if(!manifest.files||typeof manifest.files!=='object'||Array.isArray(manifest.files))throw new Error('Invalid delivery checksums');
   // Check the delivery and application manifests against the same stream.
@@ -100,6 +107,13 @@ export async function validateDelivery(packageRoot,{requireComplete=false}={}){
   if(deferred.size)throw new Error('Unverified delivery payload: '+deferred.values().next().value);
   await validateReleases(releases,{complete:manifest.complete});
   const bindings=await readJson(path.join(root,'bindings.json'));validateBindings(bindings,releases);
+  if(manifest.selective){
+    if(!bindings.planhub||Object.keys(manifest.versions).length!==manifest.applications.length)throw new Error('Invalid selective application set.');
+    if(releases.planhub){
+      const enabled=await enabledApplicationIds(path.join(releases.planhub.payload,'config/apps.json'));
+      if(enabled.sort().join('|')!==Object.keys(bindings).sort().join('|'))throw new Error('Portal registry differs from the selective delivery bindings.');
+    }
+  }
   if(crypto.createHash('sha256').update(JSON.stringify(runtimeContract(bindings))).digest('hex')!==manifest.contractHash)throw new Error('Runtime bindings differ from delivery');
   if(manifest.snapshotContractHash!==undefined&&manifest.snapshotContractHash!==snapshotContractHash(bindings))throw new Error('Snapshot bindings differ from delivery');
   for(const file of [...(runtimeMode==='none'?[]:['launcher/native-preview.mjs']),'deploy.ps1','compose.json','build-docker.ps1',...(runtimeMode==='included'?['runtime/node/node.exe']:[])])if(!Object.hasOwn(manifest.files,file))throw new Error('Required launcher file is missing: '+file);

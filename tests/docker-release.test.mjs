@@ -112,7 +112,42 @@ test('complete program-only update skips Windows environment collection and rema
   manifest.runtimeMode='included';await json(path.join(destination,'delivery.json'),manifest);
   await assert.rejects(validateDelivery(destination),/runtime\/node/);
 });
-test('deliveries always require the registered application set and include the Windows preview launcher',async t=>{
+test('selective updates ship only requested releases and Docker services with the full routing contract',async t=>{
+  const base=await temporary(t),options={profilePath,selective:true,withoutRuntime:true};
+  const leads=await dashboardRelease(base,'leads','lead update'),boutique=await dashboardRelease(base,'boutique','boutique update');
+  const registry=JSON.parse(await readFile(path.join(root,'portal/config/apps.json'),'utf8'));
+  const enabled=['planhub',...registry.groups.flatMap(group=>group.apps).filter(app=>app.enabled).map(app=>app.id)];
+  const configured=await loadRuntimeBindings(root,profilePath);
+  const expected=Object.fromEntries(Object.entries(configured).filter(([id])=>enabled.includes(id)));
+  for(const selected of [[leads],[leads,boutique]]){
+    const output=path.join(base,'planhub-'+selected.length),ids=selected.map(item=>path.basename(item));
+    await buildDelivery(selected,output,options);
+    const {manifest,bindings}=await validateDelivery(output);
+    assert.equal(manifest.complete,false);assert.equal(manifest.selective,true);assert.equal(manifest.runtimeMode,'reuse');
+    assert.deepEqual(manifest.applications,ids);assert.deepEqual(Object.keys(manifest.versions),ids);
+    assert.deepEqual((await readdir(path.join(output,'releases'))).sort(),[...ids].sort());
+    assert.deepEqual(bindings,expected);assert.equal(manifest.contractHash,sha(JSON.stringify(runtimeContract(expected))));
+    const compose=JSON.parse(await readFile(path.join(output,'compose.json')));
+    assert.deepEqual(Object.keys(compose.services),['network',...ids]);
+    assert.deepEqual(Object.keys(manifest.images),['network',...ids]);
+    assert.ok(manifest.files['preview.cmd']&&manifest.files['stop-preview.cmd']);
+    assert.ok(!(await readdir(output)).includes('runtime'));
+    await assert.rejects(validateDelivery(output,{requireComplete:true}),/complete current/);
+    if(process.platform==='win32'){
+      const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'));
+      const result=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(output,'deploy.ps1'),'-Action','Validate'],{env,encoding:'utf8',windowsHide:true});
+      assert.equal(result.status,0,result.stderr);
+    }
+  }
+  const unknown=await release(base,'unknown',{'index.html':'not registered'});
+  await assert.rejects(buildDelivery([unknown],path.join(base,'unregistered'),options),/未启用或未登记/);
+  await assert.rejects(buildDelivery([leads],path.join(base,'bad-mode'),{selective:true}),/reuse/);
+  const never=path.join(base,'no-delivery');
+  await writeFile(path.join(boutique,'payload/index.html'),'damaged');
+  await assert.rejects(buildDelivery([leads,boutique],never,options),/校验失败/);
+  await assert.rejects(readdir(never),/ENOENT/);
+});
+test('default deliveries require the registered application set and include the Windows preview launcher',async t=>{
   const base=await temporary(t),app=await release(base,'quicklook',{'server.py':'# source-owned fixture','requirements.txt':'openpyxl>=3.1,<4\n'},{type:'service',healthPath:'/healthz'});
   const destination=path.join(base,'dynamic');
   await assert.rejects(buildDelivery([app],destination),/requires planhub/);
@@ -321,6 +356,35 @@ exit $LASTEXITCODE
   for(const value of ['正在检查测试发布包','native stdout marker',diagnostic,'exitCode=17'])assert.ok(log.includes(value),`Missing ${value} in ${names[0]}`);
   assert.doesNotMatch(log,/private-(argument|environment|secret)-value/);
   assert.equal(await readFile(path.join(runtime,'logs'),'utf8'),'preserve this file');
+});
+
+test('publish batch menu 2 builds only the selected fixtures through the real delivery CLI',{skip:process.platform!=='win32'},async t=>{
+  const base=await temporary(t),workspace=path.join(base,'按应用 打包');
+  for(const item of ['发布应用.bat','scripts','deploy/windows','deploy/docker','deploy/Publish-App.ps1','deploy/Publish.Common.ps1',
+    'deploy/App.Release.ps1','deploy/Sop.Release.ps1','deploy/Deployment.Common.ps1','deploy/New-AppRelease.ps1',
+    'deploy/publish.example.json','integration/ports.json','docs/deployment.md']){
+    await cp(path.join(root,item),path.join(workspace,item),{recursive:true});
+  }
+  // Suppress Explorer only in this isolated copy. The real BAT, logger and menu read stdin.
+  await writeFile(path.join(workspace,'deploy/Publish.Common.ps1'),'\r\nfunction Open-PublishDeliveryFolder([string]$Path) {}\r\n',{flag:'a'});
+  await mkdir(path.join(workspace,'portal/config'),{recursive:true});
+  const apps=['leads','boutique','orderiq'].map(id=>({id,name:id,enabled:true}));
+  await json(path.join(workspace,'portal/config/apps.json'),{groups:[{apps}]});
+  const applications={};
+  for(const id of ['leads','boutique'])applications[id]={kind:'release',releasePath:await dashboardRelease(base,id,id+' fixture')};
+  await mkdir(path.join(workspace,'config.local'));
+  await json(path.join(workspace,'config.local/publish.json'),{applications});
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'));
+  const result=spawnSync('cmd.exe',['/d','/c','发布应用.bat'],{
+    cwd:workspace,env,encoding:'utf8',input:'2\r\n3,2,3\r\nx\r\n',windowsHide:true,timeout:60000,
+  });
+  assert.equal(result.status,0,result.error?.message||result.stdout+result.stderr);
+  const output=path.join(workspace,'release'),folders=await readdir(output);
+  assert.equal(folders.length,1);
+  const {manifest}=await validateDelivery(path.join(output,folders[0]));
+  assert.equal(manifest.selective,true);
+  assert.deepEqual(manifest.applications,['leads','boutique']);
+  assert.deepEqual(await readdir(path.join(workspace,'staging')),[]);
 });
 
 test('publish batch logs progress before exit, accepts menu input and preserves the native failure',{skip:process.platform!=='win32'},async t=>{

@@ -11,8 +11,11 @@ function Assert-PreviewRuntimeNoLink([string]$Path) {
 function Read-PreviewRuntimeManifest([string]$Delivery) {
     $file=Join-Path $Delivery 'delivery.json';Assert-PreviewRuntimeNoLink $file
     $manifest=Get-Content -LiteralPath $file -Raw -Encoding UTF8|ConvertFrom-Json
-    if(($manifest.schemaVersion -isnot [int] -and $manifest.schemaVersion -isnot [long]) -or $manifest.schemaVersion -ne 2 -or $manifest.platform -cne 'windows/amd64+linux/amd64' -or $manifest.complete -isnot [bool] -or -not $manifest.complete -or $null -eq $manifest.PSObject.Properties['files'] -or $manifest.files -isnot [pscustomobject]){throw 'Use a complete Windows delivery folder.'}
+    if(($manifest.schemaVersion -isnot [int] -and $manifest.schemaVersion -isnot [long]) -or $manifest.schemaVersion -ne 2 -or $manifest.platform -cne 'windows/amd64+linux/amd64' -or $manifest.complete -isnot [bool] -or $null -eq $manifest.PSObject.Properties['files'] -or $manifest.files -isnot [pscustomobject]){throw 'Invalid Windows delivery folder.'}
     $mode=$manifest.PSObject.Properties['runtimeMode']
+    if($manifest.PSObject.Properties['selective']){
+        if($manifest.selective -isnot [bool] -or -not $manifest.selective -or $manifest.complete -or -not $mode -or $mode.Value -cne 'reuse'){throw 'Invalid selective delivery mode.'}
+    }elseif(-not $manifest.complete){throw 'Use a complete Windows delivery folder.'}
     if($null -ne $mode -and $mode.Value -cnotin @('included','reuse')){throw 'Unknown Windows runtime mode.'}
     return $manifest
 }

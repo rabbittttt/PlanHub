@@ -27,8 +27,10 @@ function manifestMode(manifest) {
   if(!['included','reuse'].includes(mode))throw new Error('Unknown Windows runtime mode. '+FULL_PACKAGE);
   return mode;
 }
-function completeManifest(manifest) {
-  if(!object(manifest)||manifest.schemaVersion!==2||manifest.platform!=='windows/amd64+linux/amd64'||manifest.complete!==true||!object(manifest.files))throw new Error('Use a complete Windows delivery. '+FULL_PACKAGE);
+function windowsDeliveryMode(manifest) {
+  const selective=manifest?.selective===true&&manifest.complete===false&&manifest.runtimeMode==='reuse';
+  if(!object(manifest)||manifest.schemaVersion!==2||manifest.platform!=='windows/amd64+linux/amd64'||!object(manifest.files)||
+     (!selective&&(manifest.complete!==true||manifest.selective!==undefined)))throw new Error('Use a complete Windows delivery. '+FULL_PACKAGE);
   return manifestMode(manifest);
 }
 function describeRuntime(packageRoot,manifest) {
@@ -37,7 +39,7 @@ function describeRuntime(packageRoot,manifest) {
 }
 export async function verifyWindowsRuntime(packageRoot,manifest) {
   packageRoot=path.resolve(packageRoot);await noLinks(path.join(packageRoot,'delivery.json'));
-  if(completeManifest(manifest)!=='included')throw new Error('The candidate does not include a Windows runtime.');
+  if(windowsDeliveryMode(manifest)!=='included')throw new Error('The candidate does not include a Windows runtime.');
   const expected=new Map(),lower=new Set();
   for(const [name,hash] of Object.entries(manifest.files))if(name.startsWith('runtime/')) {
     if(!safeDeliveryPath(name)||typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||lower.has(name.toLowerCase()))throw new Error('Invalid Windows runtime checksum: '+name);
@@ -80,8 +82,8 @@ export async function probeWindowsRuntime(runtime,requirements,{run=runProbe}={}
 }
 export async function resolveWindowsRuntime(delivery,{probe=probeWindowsRuntime}={}) {
   const packageRoot=path.resolve(delivery.root),manifest=delivery.manifest;
-  const mode=completeManifest(manifest);
-  // The caller already validated this complete delivery, including every file.
+  // A validated selective update reuses a full sibling's runtime, never its own.
+  const mode=windowsDeliveryMode(manifest);
   if(mode==='included')return describeRuntime(packageRoot,manifest);
   const localRuntime=path.join(packageRoot,'runtime');
   try{await lstat(localRuntime);throw new Error('A runtime-reuse delivery must not contain runtime/.');}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -97,7 +99,7 @@ export async function resolveWindowsRuntime(delivery,{probe=probeWindowsRuntime}
     try {
       await noLinks(path.join(candidate,'delivery.json'));
       const oldManifest=await json(path.join(candidate,'delivery.json'));
-      if(completeManifest(oldManifest)!=='included')continue;
+      if(windowsDeliveryMode(oldManifest)!=='included')continue;
       const selected=await verifyWindowsRuntime(candidate,oldManifest);
       await probe(selected,requirements);
       return selected;

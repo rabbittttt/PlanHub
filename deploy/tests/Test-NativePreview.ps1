@@ -73,8 +73,13 @@ try{
     Copy-Item -LiteralPath $package -Destination $directUpdate -Recurse
     $v2Manifest=Read (Join-Path $directUpdate 'delivery.json')
     $v2Manifest.versions.sop='fixture-v2'
+    $v2Manifest.complete=$false
+    $v2Manifest|Add-Member -NotePropertyName selective -NotePropertyValue $true
+    $v2Manifest|Add-Member -NotePropertyName runtimeMode -NotePropertyValue 'reuse'
     Save (Join-Path $directUpdate 'delivery.json') $v2Manifest
     $updateEntry=Join-Path $directUpdate 'preview.ps1'
+    Reject {& $updateEntry -Action Start -Snapshot}
+    Reject {& $updateEntry -Action Start -RefreshSnapshot}
     # Older launchers recorded versions but did not record a package directory.
     Save $directMarker @{schemaVersion=1;mayBeRunning=$true;versions=$manifest.versions;confirmedAt='2026-11-01T00:00:00Z'}
     $oldMarker=(Get-FileHash -LiteralPath $directMarker).Hash

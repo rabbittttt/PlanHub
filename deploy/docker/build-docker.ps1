@@ -8,12 +8,26 @@ $package=(Get-Item -LiteralPath $PSScriptRoot).FullName
 Write-Host '正在校验发布包清单和程序文件…'
 $manifest=Read-Delivery $package
 $runtime=Get-DeliveryRuntime $package $RuntimeDirectory
+$selective=$null -ne $manifest.PSObject.Properties['selective'] -and $manifest.selective
+$stateFile=Join-Path $runtime 'deployment-state.json'
+$configFile=Join-Path $runtime 'config.json'
+if($selective){
+    Assert-DeliveryNoLink $stateFile
+    Assert-DeliveryNoLink $configFile
+    if(-not (Test-Path -LiteralPath $stateFile -PathType Leaf) -or -not (Test-Path -LiteralPath $configFile -PathType Leaf)){throw '选择更新包需要已运行的整套 Docker 服务。首次部署请使用 0 或 1 整套包。'}
+}
 Write-Host '发布包校验通过，正在检查 Docker 引擎和 Compose…'
-Assert-DeliveryDocker
-if(-not(Test-Path -LiteralPath (Join-Path $runtime 'config.json') -PathType Leaf)){throw 'Run prepare.cmd before building Docker images.'}
+if(-not(Test-Path -LiteralPath $configFile -PathType Leaf)){throw 'Run prepare.cmd before building Docker images.'}
 $lock=$null
 try{
     $lock=[IO.File]::Open((Join-Path $runtime 'deployment.lock'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    if($selective){
+        # Fail before building images. Start rechecks the live deployment under its own lock.
+        $state=ConvertFrom-DeliveryJson (Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8) $stateFile
+        if($state.running -isnot [bool] -or -not $state.running){throw '选择更新包需要已运行的整套 Docker 服务。请先用 0 或 1 整套包启动。'}
+        if($state.contractHash -cne $manifest.contractHash -or $state.configHash -cne (Get-FileHash -LiteralPath $configFile).Hash){throw '运行配置或应用启动方式已更改，请使用 0 或 1 整套包。'}
+    }
+    Assert-DeliveryDocker
     $images=[ordered]@{}
     foreach($entry in $manifest.images.PSObject.Properties){
         $image=$entry.Value
@@ -36,5 +50,6 @@ try{
     $deliveryHash=(Get-FileHash -LiteralPath (Join-Path $package 'delivery.json')).Hash.ToLowerInvariant()
     $record=Join-Path $recordRoot ($deliveryHash+'.json');Assert-DeliveryNoLink $record
     Write-DeliveryJson $record ([ordered]@{schemaVersion=1;deliveryHash=$deliveryHash;images=$images;createdAt=[DateTime]::UtcNow.ToString('o')})
-    Write-Host 'Docker images are ready. Configure the company address, then run start-docker.cmd. No services were started.'
+    if($selective){Write-Host ('镜像已就绪，运行 start-docker.cmd 更新所选应用：'+($manifest.applications -join ', '))}
+    else{Write-Host 'Docker images are ready. Configure the company address, then run start-docker.cmd. No services were started.'}
 }finally{if($null -ne $lock){$lock.Dispose()}}

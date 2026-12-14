@@ -12,20 +12,43 @@ foreach($name in @('deploy.ps1','delivery-common.ps1','start-docker.cmd','stop-d
 Put (Join-Path $package 'runtime/node/node.exe') 'fixture - never executed'
 Put (Join-Path $package 'runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll') 'fixture - never loaded'
 Put (Join-Path $package 'README.md') 'fixture guide'
-$fixtureBindings=@{planhub=@{type='static'}}
+$fixtureBindings=@{planhub=@{type='static'};leads=@{type='static'};boutique=@{type='static'}}
 Save (Join-Path $package 'bindings.json') $fixtureBindings
 Save (Join-Path $package 'compose.json') @{name='planhub';services=@{}}
 $images=@{}
-foreach($id in @('network','planhub')){
+foreach($id in @('network','planhub','leads','boutique')){
     Put (Join-Path $package ('docker/'+$id+'.Dockerfile')) 'FROM fixture - never built'
     $fingerprint=if($id -eq 'network'){'a'*64}else{'b'*64}
     $images[$id]=@{tag=('planhub/'+$id+':'+$fingerprint.Substring(0,32));fingerprint=$fingerprint;dockerfile=('docker/'+$id+'.Dockerfile')}
 }
 $hashes=@{}
 foreach($file in Get-ChildItem -LiteralPath $package -Recurse -File){$hashes[$file.FullName.Substring($package.Length+1).Replace('\','/')]=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()}
-$manifest=@{schemaVersion=2;platform='windows/amd64+linux/amd64';contractHash='fixture-contract';complete=$true;applications=@('planhub');versions=@{planhub='v1'};files=$hashes;images=$images}
+$manifest=@{schemaVersion=2;platform='windows/amd64+linux/amd64';contractHash='fixture-contract';complete=$true;applications=@('planhub','leads','boutique');versions=@{planhub='v1';leads='v1';boutique='v1'};files=$hashes;images=$images}
 Save (Join-Path $package 'delivery.json') $manifest
 $entry=Join-Path $package 'deploy.ps1';$builder=Join-Path $package 'build-docker.ps1'
+function New-SelectionFixture([string[]]$Ids,[string]$Version){
+    $folder=Join-Path $scratch ('update-'+$Version)
+    $update=$manifest.Clone()
+    $update.complete=$false;$update.selective=$true;$update.runtimeMode='reuse'
+    $update.applications=$Ids;$update.versions=@{};$update.images=@{network=$images.network};$update.files=@{}
+    foreach($name in $manifest.files.Keys){
+        if($name -match '^docker/(.+)\.Dockerfile$' -and $Matches[1] -ne 'network' -and $Matches[1] -notin $Ids){continue}
+        $target=Join-Path $folder $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        Copy-Item -LiteralPath (Join-Path $package $name) -Destination $target
+        $update.files[$name]=$manifest.files[$name]
+    }
+    foreach($id in $Ids){
+        $update.versions[$id]=$Version
+        $name="releases/$id/app-release.json"
+        Put (Join-Path $folder $name) (@{appId=$id;version=$Version}|ConvertTo-Json)
+        $update.files[$name]=(Get-FileHash -LiteralPath (Join-Path $folder $name)).Hash.ToLowerInvariant()
+        $fingerprint=if($Version -eq 'v2'){'e'*64}else{'f'*64}
+        $update.images[$id]=@{tag=('planhub/'+$id+':'+$fingerprint.Substring(0,32));fingerprint=$fingerprint;dockerfile=('docker/'+$id+'.Dockerfile')}
+    }
+    Save (Join-Path $folder 'delivery.json') $update
+    return $folder
+}
 function docker {
     param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
     $line=$Arguments -join ' ';$dockerTestState.calls.Add($line);$global:LASTEXITCODE=0
@@ -77,7 +100,7 @@ try{
     Reject {& $entry -Action Start}
     Check (($dockerTestState.calls|Where-Object {$_ -match ' stop |up -d'}).Count -eq 0) 'Missing build record touched services'
     $dockerTestState.calls.Clear();& $builder
-    Check (($dockerTestState.calls|Where-Object {$_ -like 'build *'}).Count -eq 2) 'Colleague builder did not build the two fixture images'
+    Check (($dockerTestState.calls|Where-Object {$_ -like 'build *'}).Count -eq 4) 'Colleague builder did not build the four fixture images'
     Check (($dockerTestState.calls -join '|') -notmatch ' stop |up -d|image load|image save') 'Building started or stopped services'
     $dockerTestState.calls.Clear();& $builder
     Check (($dockerTestState.calls|Where-Object {$_ -like 'build *'}).Count -eq 0) 'Existing immutable images were rebuilt'
@@ -102,6 +125,42 @@ try{
     & $builder;& $entry -Action Start
     Check (-not(Test-Path -LiteralPath $runtimePayload)) 'Docker tooling recreated a Windows runtime'
     Check (($dockerTestState.calls|Where-Object {$_ -match 'up -d --wait --wait-timeout 180$'}).Count -eq 1) 'Program-only complete delivery did not start the full stack'
+    # Selection 2 is a Docker update, never a source of initial configuration.
+    $folder=New-SelectionFixture @('leads') 'v2'
+    $entry=Join-Path $folder 'deploy.ps1';$builder=Join-Path $folder 'build-docker.ps1'
+    $emptyRuntime=Join-Path $scratch 'not-installed';$dockerTestState.calls.Clear()
+    Reject {& $entry -Action Prepare -RuntimeDirectory $emptyRuntime}
+    Reject {& $builder -RuntimeDirectory $emptyRuntime}
+    Reject {& $entry -Action Start -RuntimeDirectory $emptyRuntime}
+    Check (-not (Test-Path -LiteralPath $emptyRuntime) -and $dockerTestState.calls.Count -eq 0) 'Selective first install touched the runtime or Docker'
+    Reject {& $entry -Action Prepare}
+    & $builder;& $entry -Action Start
+    Check (@($dockerTestState.calls|Where-Object {$_ -like 'build *'}).Count -eq 1) 'Selective build included other images'
+    Check (@($dockerTestState.calls|Where-Object {$_ -match ' stop |up -d'}).Count -eq 2 -and ($dockerTestState.calls -match ' stop leads$') -and ($dockerTestState.calls -match 'up -d --no-deps --wait --wait-timeout 180 leads$')) 'Single update changed unrelated services'
+    $installed=Get-Content -LiteralPath $stateFile -Raw|ConvertFrom-Json
+    Check ($installed.versions.leads -eq 'v2' -and $installed.versions.planhub -eq 'v1' -and $installed.versions.boutique -eq 'v1') 'Single update lost previous versions'
+    $folder=New-SelectionFixture @('planhub','boutique') 'v3'
+    $entry=Join-Path $folder 'deploy.ps1';$builder=Join-Path $folder 'build-docker.ps1'
+    $dockerTestState.calls.Clear();& $builder
+    Check (@($dockerTestState.calls|Where-Object {$_ -like 'build *'}).Count -eq 2) 'Multi-app update built the wrong image set'
+    $before=[IO.File]::ReadAllText($stateFile)
+    foreach($field in @('running','configHash','contractHash','applications','versions')){
+        $invalid=$before|ConvertFrom-Json
+        $invalid.$field=switch($field){'running'{$false} 'applications'{@('planhub','leads')} 'versions'{@{planhub='v1';boutique='v1'}} default{'changed'}}
+        Save $stateFile $invalid
+        if($field -in @('running','configHash','contractHash')){Reject {& $builder}}
+        Reject {& $entry -Action Start}
+    }
+    [IO.File]::WriteAllText($stateFile,$before)
+    $dockerTestState.hasNetwork=$false;Reject {& $entry -Action Start};$dockerTestState.hasNetwork=$true
+    Check (-not ($dockerTestState.calls -match ' stop |up -d')) 'An invalid base installation stopped running applications'
+    $dockerTestState.failHealth=$true;Reject {& $entry -Action Start};$dockerTestState.failHealth=$false
+    Check ([IO.File]::ReadAllText($stateFile) -ceq $before) 'Failed selective health checks changed the version receipt'
+    $dockerTestState.calls.Clear();& $entry -Action Start
+    Check (@($dockerTestState.calls|Where-Object {$_ -match ' stop |up -d'}).Count -eq 2 -and ($dockerTestState.calls -match ' stop planhub boutique$') -and ($dockerTestState.calls -match 'up -d --no-deps --wait --wait-timeout 180 planhub boutique$')) 'Multi-app update changed unrelated services'
+    $installed=Get-Content -LiteralPath $stateFile -Raw|ConvertFrom-Json
+    Check (($installed.applications -join ',') -eq 'planhub,leads,boutique' -and $installed.versions.planhub -eq 'v3' -and $installed.versions.leads -eq 'v2' -and $installed.versions.boutique -eq 'v3') 'Multi-app update lost previous versions'
+    $entry=Join-Path $package 'deploy.ps1';$builder=Join-Path $package 'build-docker.ps1'
     $manifest.complete=$false;Save (Join-Path $package 'delivery.json') $manifest;$dockerTestState.calls.Clear()
     Reject {& $entry -Action Prepare};Reject {& $builder}
     Check ($dockerTestState.calls.Count -eq 0) 'Invalid partial runtime reuse touched Docker'
@@ -127,7 +186,8 @@ try{
     Check ($dockerTestState.calls.Count -eq 0) 'Corrupt package touched running services'
     Save (Join-Path $package 'bindings.json') $fixtureBindings
     Put (Join-Path $package 'extra.txt') 'undeclared';Reject {& $entry -Action Prepare};Remove-Item -LiteralPath (Join-Path $package 'extra.txt')
-    $manifest.complete=$false;Save (Join-Path $package 'delivery.json') $manifest
+    $legacy=$manifest.Clone();$legacy.complete=$false;$legacy.applications=@('planhub');$legacy.versions=@{planhub='v1'};$legacy.images=@{network=$images.network;planhub=$images.planhub}
+    Save (Join-Path $package 'delivery.json') $legacy
     & $builder;$dockerTestState.calls.Clear();& $entry -Action Start
     Check (($dockerTestState.calls|Where-Object {$_ -match 'up -d --no-deps --wait --wait-timeout 180 planhub$'}).Count -eq 1) 'Partial update did not target only the selected app'
     Check (($dockerTestState.calls|Where-Object {$_ -match 'stop network'}).Count -eq 0) 'Partial update stopped the shared network'

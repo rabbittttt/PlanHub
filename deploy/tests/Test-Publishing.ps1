@@ -73,26 +73,60 @@ try {
         Check ($Arguments[0].EndsWith('build-delivery.mjs')) 'Packaging must not invoke the Docker image builder'
         if($Arguments[1] -eq '--check-node-runtime'){$publishTestState.runtimePreflights++;$global:LASTEXITCODE=0;return}
         $publishTestState.deliveryArgs=$Arguments
-        $output=if($Arguments -contains '--without-runtime'){$Arguments[5]}else{$Arguments[4]}
-        $staged=$Arguments[-3]
-        $batch=Split-Path -Parent (Split-Path -Parent $staged)
+        $outputIndex=if($Arguments -contains '--without-runtime'){5}else{4}
+        $output=$Arguments[$outputIndex]
+        $staged=$Arguments[($outputIndex+1)..($Arguments.Count-3)]
+        $batch=Split-Path -Parent (Split-Path -Parent $staged[0])
         Check ((Split-Path -Parent $batch) -eq (Join-Path $fixture 'staging') -and (Split-Path -Leaf $batch) -cmatch '^batch-[a-f0-9]{32}$') 'Assembly must consume the current batch'
-        Check (Test-Path -LiteralPath (Join-Path $staged 'app-release.json')) 'Staged application missing during assembly'
-        Check (Test-Path -LiteralPath (Join-Path $batch ('build/'+(Split-Path -Leaf $staged)+'/index.html'))) 'Raw build missing during assembly'
         $publishTestState.batchPath=$batch
-        if($publishTestState.failAssembly){$global:LASTEXITCODE=1;return}
         $deliveryReleases=Join-Path $output 'releases'
-        [void][IO.Directory]::CreateDirectory($deliveryReleases)
-        Copy-Item -LiteralPath $staged -Destination (Join-Path $deliveryReleases 'planhub') -Recurse
+        foreach($item in $staged){
+            Check ((Split-Path -Parent $item) -eq (Join-Path $batch 'releases')) 'An application came from a different batch'
+            $id=(Assert-AppRelease $item).Manifest.appId
+            if($id -eq 'planhub'){
+                Check (Test-Path -LiteralPath (Join-Path $batch ('build/'+(Split-Path -Leaf $item)+'/index.html'))) 'Raw build missing during assembly'
+            }
+            if($publishTestState.failAssembly){$global:LASTEXITCODE=1;return}
+            [void][IO.Directory]::CreateDirectory($deliveryReleases)
+            Copy-Item -LiteralPath $item -Destination (Join-Path $deliveryReleases $id) -Recurse
+        }
         $global:LASTEXITCODE=0
     }
     Reject {& $publish -AppId planhub -Version docker-v2 -ConfigPath $config -NonInteractive}
     function Read-Host {return '8'}
     $selectionError=$null
     try { & $publish -ConfigPath $config } catch { $selectionError=$_.Exception.Message }
-    Check ($selectionError -eq '请输入 0 或 1。') 'The retired menu choice must be rejected before building'
+    Check ($selectionError -eq '请输入 0、1 或 2。') 'The retired menu choice must be rejected before building'
     Remove-Item Function:Read-Host
-    Check (-not (Test-Path -LiteralPath (Join-Path $fixture 'release'))) 'Single-app requests must not produce a delivery'
+    Put (Join-Path $fixture 'portal/config/apps.json') '{"groups":[{"apps":[{"id":"hidden","enabled":false,"name":"Hidden"},{"id":"leads","enabled":true,"name":"Leads"}]},{"apps":[{"id":"custom","enabled":true,"name":"Custom"},{"id":"unconfigured","enabled":true,"name":"Unconfigured"}]}]}'
+    & (Join-Path $deploy 'New-AppRelease.ps1') -PayloadPath $preparedPage -Destination (Join-Path $scratch 'custom-v1') -AppId custom -Version custom-v1 -Type static -EntryPoint index.html -SourceRevision fixture -DataMode stateless|Out-Null
+    $localProfiles.custom=@{kind='release';releasePath='../custom-v1'}
+    Write-AppReleaseJson $config @{applications=$localProfiles}
+    foreach($badIds in @('','  ','leads,unknown','leads,hidden','leads,,planhub','leads,')){
+        Reject {& $publish -AppIds $badIds -ConfigPath $config -NonInteractive}
+    }
+    Reject {& $publish -AppIds leads -All -ConfigPath $config -NonInteractive}
+    Reject {& $publish -AppIds leads -BuildOnly -AppId planhub -ConfigPath $config -NonInteractive}
+    function Read-Host {return $answers.Dequeue()}
+    foreach($badNumbers in @('','  ','0','1,0','1,5','2,abc','2,,3','-1','1.5')){
+        $answers=[Collections.Queue]::new(@('2',$badNumbers))
+        Reject {& $publish -ConfigPath $config}
+    }
+    Check (-not (Test-Path -LiteralPath (Join-Path $fixture 'release'))) 'Invalid requests must not produce a delivery'
+    Check (-not (Get-ChildItem -LiteralPath (Join-Path $fixture 'staging') -Directory -Filter 'batch-*')) 'Invalid input reached the build loop'
+    $answers=[Collections.Queue]::new(@('2',' 3， 2, 3 2 '))
+    function Start-Process {} # Suppress Explorer for menu selection 2.
+    & $publish -ConfigPath $config
+    Remove-Item Function:Read-Host,Function:Start-Process
+    $menuArgs=$publishTestState.deliveryArgs
+    Check ($menuArgs.Count -eq 10 -and $menuArgs[1] -eq '--selective' -and $menuArgs[2] -eq '--without-runtime' -and $menuArgs[3] -eq '--python' -and $menuArgs[-2] -eq '--publish-config' -and $menuArgs[-1] -eq $config) 'Menu selection 2 must forward only the requested releases without a runtime'
+    Check ((Split-Path -Leaf $menuArgs[6]) -eq 'leads-leads-current' -and (Split-Path -Leaf $menuArgs[7]) -eq 'custom-custom-v1') 'Menu choices must skip disabled entries, deduplicate and retain registry order'
+    Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Selective delivery left its staging batch'
+    $single=& $publish -AppIds 'leads' -ConfigPath $config -NonInteractive
+    Check ($publishTestState.deliveryArgs.Count -eq 9 -and (Test-Path -LiteralPath (Join-Path $single.deliveryPath 'releases/leads/app-release.json'))) 'A single ID must produce a selective package'
+    $pair=& $publish -AppIds 'leads,planhub,leads' -ConfigPath $config -NonInteractive
+    Check ($publishTestState.deliveryArgs.Count -eq 10 -and (Test-Path -LiteralPath (Join-Path $pair.deliveryPath 'releases/planhub/app-release.json')) -and (Test-Path -LiteralPath (Join-Path $pair.deliveryPath 'releases/leads/app-release.json'))) 'Multiple IDs must allow the portal and a child together'
+    Check ($publishTestState.runtimePreflights -eq 0) 'Selective updates must skip the Windows runtime preflight'
     Put (Join-Path $fixture 'portal/config/apps.json') '{"groups":[]}'
     $publishTestState.failAssembly=$true
     Reject {& $publish -All -WithoutRuntime -Version assembly-fail -ConfigPath $config -NonInteractive}

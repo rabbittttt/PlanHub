@@ -342,6 +342,63 @@ test('detached preview reuses the owned actual mapping after a preferred static 
   await stopNativePreview(f.runtimeRoot);await freePreviewPort(PORT);assert.equal(foreign.listening,true);
 });
 
+test('successive selective switches retain each last confirmed release and preflight all reused files',{skip:process.platform!=='win32'},async t=>{
+  const f=await fixture(t,{dynamic:false,staticChild:true}),live=path.join(f.root,'planhub-runtime');
+  const source={...f.config,publicOrigin:'https://planhub.example.org'};delete source.preview;
+  await put(path.join(live,'config.json'),source);await mkdir(path.join(live,'shared'));
+  const full=path.join(f.root,'planhub-001'),marker=path.join(live,'native-direct.json');
+  await cp(f.packageRoot,full,{recursive:true});
+  const node=path.join(full,'runtime/node/node.exe');await cp(process.execPath,node);
+  const {hashFile}=await fromHarness('delivery-validation.mjs');
+  f.manifest.files['runtime/node/node.exe']=await hashFile(node);
+  await put(path.join(full,'delivery.json'),f.manifest);
+  async function update(name,id,html){
+    const target=path.join(f.root,name);
+    for(const item of ['bindings.json','launcher','deploy.ps1','compose.json','build-docker.ps1'])await cp(path.join(full,item),path.join(target,item),{recursive:true});
+    const payload={'index.html':html};
+    if(id==='planhub')payload['config/apps.json']=await readFile(path.join(full,'releases/planhub/payload/config/apps.json'),'utf8');
+    await release(target,id,payload);
+    const file=path.join(target,'releases',id,'app-release.json');
+    await put(file,{...await readJson(file),version:name});
+    await put(path.join(target,'delivery.json'),{...f.manifest,complete:false,selective:true,runtimeMode:'reuse',applications:[id],versions:{[id]:name},files:await hashFiles(target)});
+    return target;
+  }
+  const child=await update('planhub-002','leads','child v2'),portal=await update('planhub-003','planhub','home v3');
+  const launch=directory=>switchNativePreview(directory,live,'DEPT\\user',{settleMs:100,timeoutMs:15000});
+  await assert.rejects(launch(child),/上次成功试运行/);
+  await launch(full);
+  const baseline=await readJson(marker);
+  assert.equal(baseline.releaseSources.leads.directory,full);
+  delete baseline.releaseSources; // Previous full deliveries stored one packageDirectory.
+  await put(marker,baseline);
+  await launch(child);
+  assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
+  assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');
+  const first=await readJson(marker);
+  assert.deepEqual(first.versions,{planhub:'fixture-v1',leads:'planhub-002'});
+  const previousFile=path.join(child,'releases/leads/payload/index.html');
+  await put(previousFile,'damaged');
+  await assert.rejects(launch(portal),/无法复用 leads/);
+  assert.equal((await probePortal(PORT)).instanceId,first.instanceId);
+  assert.deepEqual(await readJson(marker),first);
+  await put(previousFile,'child v2');
+  const current=await launch(portal);
+  assert.equal((await launch(portal)).instanceId,current.instanceId);
+  assert.equal(await (await fetch(ORIGIN)).text(),'home v3');
+  assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');
+  const receipt=await readJson(marker);
+  assert.deepEqual(receipt.versions,{planhub:'planhub-003',leads:'planhub-002'});
+  assert.equal(receipt.releaseSources.leads.directory,child);
+  assert.equal(receipt.releaseSources.planhub.directory,portal);
+  await stopNativePreview(live);
+  await put(marker,{schemaVersion:1,mayBeRunning:false,lastConfirmed:receipt});
+  const retry=await loadNativePlan(portal,live);
+  assert.deepEqual(retry.versions,receipt.versions);
+  receipt.releaseSources.leads.directory=path.join(f.root,'outside','planhub-002');
+  await put(marker,receipt);
+  await assert.rejects(loadNativePlan(portal,live),/来源必须是同层/);
+});
+
 test('a runtime-free delivery starts a static preview using an unchanged sibling Windows Node runtime',async t=>{
   const f=await fixture(t,{dynamic:false,staticChild:true});await stopOnExit(t,f);
   const runtime=path.join(f.packageRoot,'runtime');

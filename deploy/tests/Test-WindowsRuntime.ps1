@@ -32,6 +32,16 @@ try{
     $null=Bundle 'planhub-runtime'
     $null=Bundle 'planhub-preview'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $newer 'runtime/node/node.exe')) 'Reuse did not choose newest verified included sibling'
+    $selection=Bundle 'planhub-600' 'reuse' $false
+    Reject {Resolve-PreviewNode -Delivery $selection}
+    $selectionFile=Join-Path $selection 'delivery.json'
+    $selected=Get-Content -LiteralPath $selectionFile -Raw -Encoding UTF8|ConvertFrom-Json
+    $selected|Add-Member -NotePropertyName selective -NotePropertyValue $true
+    Put $selectionFile ($selected|ConvertTo-Json -Depth 20)
+    Check ((Resolve-PreviewNode -Delivery $selection) -ceq (Join-Path $newer 'runtime/node/node.exe')) 'Selective update did not reuse the verified full Windows environment'
+    $selected.runtimeMode='included'
+    Put $selectionFile ($selected|ConvertTo-Json -Depth 20)
+    Reject {Resolve-PreviewNode -Delivery $selection}
     Put (Join-Path $newer 'runtime/python/Lib/site-packages/sklearn/.libs/vcomp140.dll') 'damaged'
     Check ((Resolve-PreviewNode -Delivery $reuse) -ceq (Join-Path $older 'runtime/node/node.exe')) 'Damaged runtime did not fall back to older verified bundle'
     Put (Join-Path $older 'runtime/undeclared.txt') 'undeclared'

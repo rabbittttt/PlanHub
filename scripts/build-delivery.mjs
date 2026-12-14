@@ -4,7 +4,7 @@ import {writeFile,mkdir,cp,rename,access,mkdtemp,rm} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {readRelease} from './release-validation.mjs';
-import {DELIVERY_SCHEMA,DELIVERY_PLATFORM,runtimeContract,snapshotContractHash,readJson,hashFile,noLinks,deliveryFiles,validateReleases,validateBindings,validateDelivery} from './delivery-validation.mjs';
+import {DELIVERY_SCHEMA,DELIVERY_PLATFORM,runtimeContract,snapshotContractHash,readJson,hashFile,noLinks,deliveryFiles,enabledApplicationIds,validateReleases,validateBindings,validateDelivery} from './delivery-validation.mjs';
 import {createDockerMaterials} from './build-docker.mjs';
 import {resolveNodeLicense} from './node-runtime-license.mjs';
 import {loadRuntimeBindings} from './service-ports.mjs';
@@ -30,7 +30,8 @@ export async function collectWindowsRuntime(output,{python,requirements,root=ROO
     run(python,['-I','-B','-X','utf8',path.join(root,'scripts/package-windows-runtime.py'),'--output',path.join(output,'python'),...requirements.flatMap(file=>['--requirements',file])]);
   }
 }
-export async function buildDelivery(releasePaths,destination,{withoutRuntime=false,root=ROOT,profilePath,python=path.resolve(ROOT,'../.venv/Scripts/python.exe'),collectRuntime=collectWindowsRuntime}={}){
+export async function buildDelivery(releasePaths,destination,{selective=false,withoutRuntime=false,root=ROOT,profilePath,python=path.resolve(ROOT,'../.venv/Scripts/python.exe'),collectRuntime=collectWindowsRuntime}={}){
+  if(selective&&!withoutRuntime)throw new Error('Selective updates must reuse the Windows runtime (--without-runtime).');
   destination=path.resolve(destination);
   await noLinks(destination);
   try{await access(destination);throw new Error('Destination already exists; choose a new version directory.');}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -42,10 +43,14 @@ export async function buildDelivery(releasePaths,destination,{withoutRuntime=fal
     const relative=path.relative(source,destination);
     if(!relative||(!relative.startsWith('..')&&!path.isAbsolute(relative)))throw new Error('Destination must be outside the input release');
   }
-  await validateReleases(releases,{complete:true});
+  await validateReleases(releases,{complete:!selective});
   const configured=await loadRuntimeBindings(root,profilePath);
-  // Unpublished applications must never become live proxy destinations.
-  const bindings=Object.fromEntries(Object.entries(configured).filter(([id])=>Object.hasOwn(releases,id)));
+  // A selective update replaces payloads only. Keep the same routing contract as
+  // a full build, including the portal and every unchanged, enabled service.
+  const enabled=selective?await enabledApplicationIds(path.join(root,'portal/config/apps.json')):Object.keys(releases);
+  for(const id of Object.keys(releases))if(!enabled.includes(id))throw new Error('应用未启用或未登记：'+id);
+  for(const id of enabled)if(!Object.hasOwn(configured,id))throw new Error('Configure the runtime binding for '+id);
+  const bindings=Object.fromEntries(Object.entries(configured).filter(([id])=>enabled.includes(id)));
   validateBindings(bindings,releases);
   await mkdir(path.dirname(destination),{recursive:true});
   const output=await mkdtemp(path.join(path.dirname(destination),'.planhub-partial-'));
@@ -61,7 +66,13 @@ export async function buildDelivery(releasePaths,destination,{withoutRuntime=fal
     if(!withoutRuntime)await collectRuntime(path.join(output,'runtime'),{python,requirements,root});
     const images=await createDockerMaterials(releases,output,{bindings,moduleNames:containerModules});
     const files={};for(const name of await deliveryFiles(output))files[name]=await hashFile(path.join(output,name));
-    await json(path.join(output,'delivery.json'),{schemaVersion:DELIVERY_SCHEMA,complete:true,runtimeMode:withoutRuntime?'reuse':'included',platform:DELIVERY_PLATFORM,contractHash:crypto.createHash('sha256').update(JSON.stringify(runtimeContract(bindings))).digest('hex'),snapshotContractHash:snapshotContractHash(bindings),applications:Object.keys(releases),images,files,versions:Object.fromEntries(Object.entries(releases).map(([id,release])=>[id,release.manifest.version]))});
+    await json(path.join(output,'delivery.json'),{
+      schemaVersion:DELIVERY_SCHEMA,complete:!selective,...(selective?{selective:true}:{}),
+      runtimeMode:withoutRuntime?'reuse':'included',platform:DELIVERY_PLATFORM,
+      contractHash:crypto.createHash('sha256').update(JSON.stringify(runtimeContract(bindings))).digest('hex'),
+      snapshotContractHash:snapshotContractHash(bindings),applications:Object.keys(releases),images,files,
+      versions:Object.fromEntries(Object.entries(releases).map(([id,release])=>[id,release.manifest.version]))
+    });
     await validateDelivery(output);
     await rename(output,destination);
   }catch(error){await rm(output,{recursive:true,force:true});throw error;}
@@ -73,12 +84,13 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     if(process.argv[2]==='--check-node-runtime'){
       const license=await resolveNodeLicense();console.log(`Node.js ${license.version}: full license ready (${license.source}); no network required.`);
     }else{
-      const args=process.argv.slice(2);if(args[0]==='--complete')args.shift();
+      const args=process.argv.slice(2),selective=args[0]==='--selective';
+      if(selective||args[0]==='--complete')args.shift();
       const runtimeIndex=args.indexOf('--without-runtime'),withoutRuntime=runtimeIndex>=0;if(withoutRuntime)args.splice(runtimeIndex,1);
       let python;const pythonIndex=args.indexOf('--python');if(pythonIndex>=0){python=args[pythonIndex+1];args.splice(pythonIndex,2);if(!python)throw new Error('Missing Python executable');}
       let profilePath;const profileIndex=args.indexOf('--publish-config');
       if(profileIndex>=0){profilePath=args[profileIndex+1];if(!profilePath)throw new Error('Missing publish configuration path');args.splice(profileIndex,2);}
-      const destination=args.shift();if(!destination)throw new Error('Provide destination and release paths');await buildDelivery(args,destination,{withoutRuntime,python,profilePath});
+      const destination=args.shift();if(!destination)throw new Error('Provide destination and release paths');await buildDelivery(args,destination,{selective,withoutRuntime,python,profilePath});
     }
   }catch(error){console.error(error.message);process.exitCode=1;}
 }

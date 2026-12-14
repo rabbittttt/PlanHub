@@ -7,8 +7,8 @@ import {access,lstat,open,readdir,writeFile,mkdir,rename,unlink} from 'node:fs/p
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {validateDelivery,hashFile} from './delivery-validation.mjs';
-import {validatePythonEntry} from './release-validation.mjs';
+import {validateDelivery,validateReleases,validateBindings,hashFile,DELIVERY_SCHEMA,DELIVERY_PLATFORM} from './delivery-validation.mjs';
+import {readRelease,validatePythonEntry} from './release-validation.mjs';
 import {checkSnapshotCompatibility} from './preview-compatibility.mjs';
 import {releaseSopGateway,containerSpec,checkService,createContainerPortal,loadPortalAccess,validateRuntime,readJson} from './container-runtime.mjs';
 import {startLocalPreviewPortal,LOCAL_PREVIEW_PORT,LOCAL_PREVIEW_ORIGIN} from './local-preview-gateway.mjs';
@@ -43,6 +43,66 @@ async function noTreeLinks(root){
     else if(!entry.isFile())throw new Error('Non-file snapshot entries are not allowed: '+filename);
   }
 }
+// Only the last successful preview identifies which immutable releases to reuse.
+// Keep a flat map so retrying a failed switch never follows a chain of patches.
+async function resolvePreviewApplications(delivery,runtimeRoot){
+  const {root,manifest,bindings}=delivery;
+  const releaseSources=Object.fromEntries(manifest.applications.map(id=>[id,{
+    directory:root,sha256:manifest.files['releases/'+id+'/app-release.json']
+  }]));
+  if(!manifest.selective){
+    if(!manifest.complete)throw new Error('Use a complete current delivery folder for local preview.');
+    return {...delivery,releaseSources,versions:manifest.versions};
+  }
+  const parent=path.dirname(root);
+  if(runtimeRoot!==path.join(parent,'planhub-runtime'))throw new Error('按应用更新仅支持直接试运行，隔离副本请用 0 或 1 整包。');
+  const receipt=await readOptionalJson(path.join(runtimeRoot,'native-direct.json'));
+  const confirmed=receipt?.confirmedAt?receipt:receipt?.lastConfirmed;
+  if(confirmed?.schemaVersion!==1||!confirmed.confirmedAt||!confirmed.versions||!confirmed.packageDirectory){
+    throw new Error('没有上次成功试运行的版本记录。请先用 0 或 1 整包成功运行 preview.cmd。');
+  }
+  const ids=Object.keys(bindings);
+  if(Object.keys(confirmed.versions).sort().join('|')!==[...ids].sort().join('|'))throw new Error('已启用应用有增减，请用 0 或 1 整包更新。');
+  const previous=new Map();
+  const legacy=confirmed.releaseSources===undefined;
+  async function previousManifest(directory){
+    if(previous.has(directory))return previous.get(directory);
+    if(typeof directory!=='string'||path.resolve(directory)!==directory||path.dirname(directory)!==parent||
+       !/^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path.basename(directory))||/^planhub-(runtime|preview)$/i.test(path.basename(directory))){
+      throw new Error('应用来源必须是同层发布包，请用 0 或 1 整包更新。');
+    }
+    const old=await readOptionalJson(path.join(directory,'delivery.json'));
+    if(!old||old.schemaVersion!==DELIVERY_SCHEMA||old.platform!==DELIVERY_PLATFORM||
+       !(old.complete===true||(!legacy&&old.selective===true))||old.contractHash!==manifest.contractHash){
+      throw new Error('原发布包缺失或应用启动配置已变化，请恢复原包或用 0 或 1 整包更新。原包：'+directory);
+    }
+    previous.set(directory,old);
+    return old;
+  }
+  // Older full deliveries only recorded packageDirectory and versions.
+  await previousManifest(confirmed.packageDirectory);
+  const releases={...delivery.releases};
+  for(const id of ids){
+    if(Object.hasOwn(releases,id))continue;
+    const source=legacy?{directory:confirmed.packageDirectory}:confirmed.releaseSources?.[id];
+    const directory=source?.directory,old=await previousManifest(directory);
+    const name='releases/'+id+'/app-release.json',hash=old.files?.[name];
+    try{
+      await noPreviewLinks(path.join(directory,name));
+      if(!old.applications?.includes(id)||old.versions?.[id]!==confirmed.versions[id]||
+         (!legacy&&source.sha256!==hash)||await hashFile(path.join(directory,name))!==hash)throw new Error('原应用清单或版本不一致');
+      releases[id]=await readRelease(path.join(directory,'releases',id),id,{checkPayload(relative,sha256){
+        if(old.files['releases/'+id+'/payload/'+relative]!==sha256)throw new Error('原发布包文件校验失败：'+relative);
+      }});
+      if(releases[id].manifest.version!==confirmed.versions[id])throw new Error('原应用版本不一致');
+      releaseSources[id]={directory,sha256:hash};
+    }catch(error){throw new Error('无法复用 '+id+'（'+directory+'）：'+error.message+'。请恢复原包或用 0 或 1 整包更新。');}
+  }
+  await validateReleases(releases,{complete:true});
+  validateBindings(bindings,releases);
+  console.log('本次更新：'+manifest.applications.join(', ')+'。其余应用沿用上次试运行成功的版本。');
+  return {...delivery,releases,releaseSources,versions:{...confirmed.versions,...manifest.versions}};
+}
 export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   packageRoot=path.resolve(packageRoot);runtimeRoot=path.resolve(runtimeRoot);
   await noPreviewLinks(runtimeRoot);
@@ -51,7 +111,7 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   if(!direct&&(path.dirname(runtimeRoot)!==previewRoot||!/^snapshot-[a-f0-9]{32}$/.test(path.basename(runtimeRoot))))throw new Error('Use the snapshot created by preview.cmd or its sibling planhub-runtime.');
   if(inside(packageRoot,runtimeRoot)||inside(runtimeRoot,packageRoot))throw new Error('Preview data must be outside the program package.');
   console.log('正在核对交付清单和文件校验值：'+packageRoot);
-  const delivery=await validateDelivery(packageRoot,{requireComplete:true});
+  const delivery=await resolvePreviewApplications(await validateDelivery(packageRoot,{requireComplete:!direct}),runtimeRoot);
   console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
@@ -73,13 +133,13 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   const python=windowsRuntime.python;
   if(Object.values(delivery.releases).some(release=>release.manifest.type==='service'))await access(python);
   const bindings={};
-  for(const id of delivery.manifest.applications){
+  for(const id of Object.keys(delivery.releases)){
     const binding=delivery.bindings[id],release=delivery.releases[id];
     if(!binding||binding.type!==release.manifest.type)throw new Error('Release binding differs for '+id);
     bindings[id]={...binding};
   }
   const source=path.resolve(config.preview.sourceDirectory);await noPreviewLinks(source);
-  const configId=digest(JSON.stringify({packageRoot,delivery:delivery.manifest,config,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint}));
+  const configId=digest(JSON.stringify({packageRoot,delivery:delivery.manifest,releaseSources:delivery.releaseSources,config,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint}));
   return {...delivery,packageRoot,runtimeRoot,config,configId,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
 }
 async function existing(plan,expectedIdentity){
@@ -400,7 +460,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   console.log('正在核对门户运行身份及本次试运行版本。');
   const current=await probePortal(PORT);
   if(!current||current.configId!==plan.configId||current.workspaceId!==workspace)throw new Error('The new preview identity could not be confirmed.');
-  const receipt={schemaVersion:1,mayBeRunning:true,packageDirectory:packageRoot,versions:plan.manifest.versions,configId:current.configId,instanceId:current.instanceId,confirmedAt:new Date().toISOString()};
+  const receipt={schemaVersion:1,mayBeRunning:true,packageDirectory:packageRoot,versions:plan.versions,releaseSources:plan.releaseSources,configId:current.configId,instanceId:current.instanceId,confirmedAt:new Date().toISOString()};
   if(switchedAt)receipt.switchSeconds=Number(((Date.now()-switchedAt)/1000).toFixed(1));
   if(reused){
     if(previousReceipt?.instanceId===current.instanceId&&Number.isFinite(previousReceipt.switchSeconds))receipt.switchSeconds=previousReceipt.switchSeconds;

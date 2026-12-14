@@ -10,11 +10,14 @@ param(
     [switch]$All,
     [switch]$WithoutRuntime,
     [switch]$ShowProfiles,
-    [switch]$BuildOnly
+    [switch]$BuildOnly,
+    [string]$AppIds
 )
 $ErrorActionPreference='Stop'
+$selective=$PSBoundParameters.ContainsKey('AppIds')
+if($selective -and ($All -or $BuildOnly -or $ShowProfiles)){throw '-AppIds 不能与 -All、-BuildOnly 或 -ShowProfiles 同时使用。'}
 if($BuildOnly -and (-not $AppId -or $All -or $WithoutRuntime)){throw 'BuildOnly stages one application and cannot create a delivery.'}
-if(($AppId -or $ReleasePath) -and -not $BuildOnly){throw '单个应用不能单独交付。请选 0 或 1 打包整套工作台。'}
+if(($AppId -or $ReleasePath) -and -not $BuildOnly){throw '指定应用打包请选 2 或使用 -AppIds。-AppId 和 -ReleasePath 仅用于 -BuildOnly。'}
 . (Join-Path $PSScriptRoot 'Publish.Common.ps1')
 $root=Split-Path -Parent $PSScriptRoot
 $stagingRoot=Join-Path $root 'staging'
@@ -60,17 +63,45 @@ if($ShowProfiles){
     }
     return
 }
-if (-not $BuildOnly -and -not $All) {
-    if($NonInteractive){throw 'Use -All to package all applications, optionally with -WithoutRuntime.'}
+$batchApps=$apps
+if (-not $BuildOnly -and -not $All -and -not $selective) {
+    if($NonInteractive){throw 'Use -All to package all applications or -AppIds to select applications.'}
     Write-Host '0. 打包全部应用及 Windows 运行环境（首次交付选此项）'
     Write-Host '1. 打包全部应用，仅程序（B 复用旧完整包的运行环境）'
-    Write-Host '输入 0 或 1，然后按回车。'
+    Write-Host '2. 只打包选定应用（可多选，B 保留其他应用和运行环境）'
+    Write-Host '输入 0、1 或 2，然后按回车。'
     $selected=Read-Host
-    if($selected -notin @('0','1')){throw '请输入 0 或 1。'}
-    $All=$true
+    if($selected -notin @('0','1','2')){throw '请输入 0、1 或 2。'}
+    $selective=$selected -eq '2'
+    $All=-not $selective
     $WithoutRuntime=$selected -eq '1'
 }
-if($All){
+if($selective){
+    $WithoutRuntime=$true
+    $byNumber=-not $PSBoundParameters.ContainsKey('AppIds')
+    if($byNumber){
+        Write-Host '请选择要更新的应用。首次交付或增删入口时请打包全部应用。'
+        $idByNumber=@{}
+        for($i=0;$i -lt $apps.Count;$i++){
+            $idByNumber[[string]($i+1)]=$apps[$i].id
+            Write-Host ('{0}. {1} ({2})' -f ($i+1),$apps[$i].name,$apps[$i].id)
+        }
+        Write-Host '输入一个或多个编号，用逗号或空格分隔，例如 1,3 或 1 3，然后按回车。'
+        $AppIds=[string](Read-Host)
+    }
+    $ids=foreach($token in $AppIds.Trim() -split '\s*[,，]\s*|\s+'){
+        if($byNumber){
+            if(-not $idByNumber.ContainsKey($token)){throw '请输入列表中的有效应用编号，不能留空。'}
+            $idByNumber[$token]
+        } else {
+            if($token -cnotin $apps.id){throw '请填写已启用的应用 ID，不能留空。'}
+            $token
+        }
+    }
+    # Filtering the registry preserves its order and removes duplicate choices.
+    $batchApps=@($apps | Where-Object {$_.id -cin $ids})
+    Write-Host ('本次打包方式：2（仅选定应用） '+($batchApps.id -join ', '))
+} elseif($All){
     if($WithoutRuntime){Write-Host '本次打包方式：1（仅程序）'}
     else{
         Write-Host '本次打包方式：0（含 Windows 运行环境）'
@@ -78,7 +109,7 @@ if($All){
         if($LASTEXITCODE -ne 0){throw 'Node.js runtime preflight failed. See the exact version and license error above; no applications have been rebuilt.'}
     }
 }
-function Publish-CompleteDelivery {
+function Publish-Delivery {
     if($Version){Assert-PublishVersion $Version}
     $BatchId=[Guid]::NewGuid().ToString('N')
     $batchPath=Join-Path $stagingRoot ('batch-'+$BatchId)
@@ -86,7 +117,7 @@ function Publish-CompleteDelivery {
     Write-Host ("本次打包暂存目录："+$batchPath)
     $completed=@()
     $failures=@()
-    foreach($app in $apps) {
+    foreach($app in $batchApps) {
         Write-Host ("`n正在打包：{0} ({1})" -f $app.name,$app.id)
         try {
             $completed+=Publish-AppVersion -AppId $app.id -Version $Version -WorkRoot $batchPath
@@ -100,10 +131,13 @@ function Publish-CompleteDelivery {
     foreach($item in $completed){Write-Host ("已校验 {0} {1}" -f $item.appId,$item.version)}
     foreach($item in $failures){Write-Host ("失败 {0}：{1}" -f $item.appId,$item.message)}
     if($failures.Count){throw 'Some applications could not be packaged. See the summary above; this batch is incomplete.'}
-    if($WithoutRuntime){Write-Host '正在整理全部应用程序，不打包 Windows 运行环境；此步骤不需要 Docker。'}else{Write-Host '正在整理应用及 Windows 运行环境；此步骤不需要 Docker。'}
+    if($selective){Write-Host '正在整理选定应用，不打包 Windows 运行环境。'}
+    elseif($WithoutRuntime){Write-Host '正在整理全部应用程序，不打包 Windows 运行环境；此步骤不需要 Docker。'}else{Write-Host '正在整理应用及 Windows 运行环境；此步骤不需要 Docker。'}
     $bundleDestination=Join-Path $root ('release/planhub-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-    $deliveryArguments=@('--complete');if($WithoutRuntime){$deliveryArguments+='--without-runtime'}
-    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @($completed.releasePath) --publish-config $ConfigPath | Out-Host
+    $deliveryArguments=@(if($selective){'--selective'}else{'--complete'})
+    if($WithoutRuntime){$deliveryArguments+='--without-runtime'}
+    $releasePaths=@($completed.releasePath)
+    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @releasePaths --publish-config $ConfigPath | Out-Host
     if($LASTEXITCODE -ne 0){throw 'Delivery packaging failed. No completed delivery folder was published.'}
     try {
         $batchItem=Get-Item -LiteralPath $batchPath -Force
@@ -118,7 +152,8 @@ function Publish-CompleteDelivery {
     }
     Write-Host "`n打包完成。只需把下面这一个文件夹完整复制到电脑 B："
     Write-Host $bundleDestination
-    if($WithoutRuntime){Write-Host 'B 上保留同层旧完整包以复用运行环境；运行新包 preview.cmd。若依赖不兼容，请重新选择 0 打包。'}else{Write-Host 'B 无需安装 Python、Node.js 或 Docker：按 README.md 准备数据后运行 preview.cmd。Docker 部署交给同事。'}
+    if($selective){Write-Host 'B 上保留原版本及完整包。试运行请双击新包 preview.cmd，沿用上次成功试运行的其他应用。Docker 更新交给部署同事。'}
+    elseif($WithoutRuntime){Write-Host 'B 上保留同层旧完整包以复用运行环境；运行新包 preview.cmd。若依赖不兼容，请重新选择 0 打包。'}else{Write-Host 'B 无需安装 Python、Node.js 或 Docker：按 README.md 准备数据后运行 preview.cmd。Docker 部署交给同事。'}
     if($NonInteractive){return [pscustomobject]@{deliveryPath=$bundleDestination}}
     Open-PublishDeliveryFolder -Path $bundleDestination
 }
@@ -148,7 +183,7 @@ function Publish-AppVersion {
             $type=Get-PublishValue $localBinding 'type' $type
         }
         if($type -eq 'static'){$kind='static'}
-        elseif($All -or $NonInteractive){throw 'Configure applications.<id>.releasePath or a source-owned build command in publish.json.'}
+        elseif(-not $BuildOnly -or $NonInteractive){throw 'Configure applications.<id>.releasePath or a source-owned build command in publish.json.'}
         else{$ReleasePath=Read-Host '请输入原项目已生成的发布包目录（不选择整个源码目录）'}
     }
     $built=$null
@@ -257,8 +292,8 @@ try {
     throw
 }
 try {
-    if($All){Publish-CompleteDelivery}
-    else{Publish-AppVersion -AppId $AppId -Version $Version -ReleasePath $ReleasePath -WorkRoot $stagingRoot}
+    if($BuildOnly){Publish-AppVersion -AppId $AppId -Version $Version -ReleasePath $ReleasePath -WorkRoot $stagingRoot}
+    else{Publish-Delivery}
 } finally {
     $publishLock.Dispose()
 }
