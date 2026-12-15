@@ -127,6 +127,7 @@ main{grid-column:2;min-width:0}
 }
 .calendar-nav button span{display:flex}
 .calendar-nav button svg{width:16px;height:16px}
+.calendar-nav [data-month-step="0"]{min-width:calc(4em + 8px);padding-inline:4px;white-space:nowrap}
 .calendar-nav [data-month-step="0"]:enabled{color:var(--accent-hover);font-weight:600}
 .calendar-nav button:disabled{cursor:default}
 .calendar-nav button:focus-visible,.calendar-day:focus-visible{outline-offset:-3px}

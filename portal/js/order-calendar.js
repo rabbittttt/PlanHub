@@ -77,7 +77,11 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
     const first = month.getTime(), next = new Date(first);
     next.setUTCMonth(next.getUTCMonth() + 1);
     const currentDay = today();
-    if (currentMonthButton) currentMonthButton.disabled = dateKey(month).slice(0, 7) === currentDay.slice(0, 7);
+    if (currentMonthButton) {
+      const isCurrent = dateKey(month).slice(0, 7) === currentDay.slice(0, 7);
+      currentMonthButton.disabled = isCurrent;
+      currentMonthButton.textContent = isCurrent ? '本月' : '回到本月';
+    }
     find('.calendar-month').textContent = `${month.getUTCFullYear()}年${month.getUTCMonth() + 1}月`;
     const rows = document.createDocumentFragment();
     for (let start = first - ((month.getUTCDay() + 6) % 7) * DAY; start < next; start += 7 * DAY) {
@@ -161,7 +165,7 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
     if (orderApp?.status !== 'ready') message = '订单分析暂未接入，无法显示标注';
     else if (errors.length) message = errors.join('、') + '暂未加载';
     else if (pending) message = '正在读取订单标注…';
-    else if (!monthHasNotes) message = '本月暂无订单标注';
+    else if (!monthHasNotes) message = currentMonthButton?.disabled ? '本月暂无订单标注' : '该月暂无订单标注';
     status.textContent = message;
     retry.hidden = !errors.length;
   }
