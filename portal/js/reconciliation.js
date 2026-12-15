@@ -1,4 +1,16 @@
 const previewCount = 3;
+// Match SOP's categoryOf for frozen reports that predate explicit categories.
+const legacyRiskTypes = new Set([
+  'plan_change_large', 'demand_plan_deviation', 'forecast_bias_large',
+  'supply_actual_shortfall', 'supply_gap', 'balance_mismatch'
+]);
+function isBusinessRisk(issue) {
+  if (!issue || typeof issue !== 'object' || !(issue.category || issue.type)) {
+    throw new Error('Unclassified reconciliation issue');
+  }
+  return issue.category ? issue.category === 'risk' : legacyRiskTypes.has(issue.type);
+}
+
 const severityLabels = { error: '异常', warning: '警告' };
 
 // Only join consecutive calendar months, including across December and January.
@@ -153,7 +165,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
           !Array.isArray(months) || !months.every(month => typeof month === 'string' && /^\d{4}-\d{2}$/.test(month)) ||
           !Array.isArray(result?.issues) || !Array.isArray(result.groups)) throw new Error('Invalid weekly reconciliation');
       const groups = new Map(result.groups.map(group => [group.key, group]));
-      rows = result.issues.map(issue => {
+      rows = result.issues.filter(isBusinessRisk).map(issue => {
         if (typeof issue.title !== 'string' || !issue.title.trim() || typeof issue.detail !== 'string') {
           throw new Error('Invalid reconciliation issue');
         }
@@ -174,8 +186,8 @@ export function createReconciliationPanel(panel, sop, onDenied) {
       });
       renderBatch(batch, week, months);
       renderRows();
-      if (rows.length) setStatus(`${rows.length} 项异常`, 'warn');
-      else if (months.length) setStatus('本期暂无异常', 'ok');
+      if (rows.length) setStatus(`${rows.length} 项业务风险`, 'warn');
+      else if (months.length) setStatus('本期暂无业务风险', 'ok');
       else setStatus('本期暂无对账月份', 'neutral');
       if (link) {
         link.href = `#/app/${sop.id}`;

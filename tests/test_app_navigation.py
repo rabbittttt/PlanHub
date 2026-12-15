@@ -243,7 +243,7 @@ class AppNavigationTests(unittest.TestCase):
         self.page.reload()
         panel = self.page.locator('#reconciliation-panel')
         batch = panel.locator('.reconciliation-batch')
-        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        panel.get_by_text('本期暂无业务风险', exact=True).wait_for()
         self.assertEqual(batch.locator('time').get_attribute('datetime'), '2026-12-07')
         self.assertEqual(batch.locator('span span').all_inner_texts(), ['2026-12 至 2027-05'])
         for width in (1600, 390, 320):
@@ -259,7 +259,7 @@ class AppNavigationTests(unittest.TestCase):
 
         months[:] = ['2027-03', '2027-01', '2026-12', '2027-01', '2027-04', '2027-07']
         self.page.reload()
-        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        panel.get_by_text('本期暂无业务风险', exact=True).wait_for()
         self.assertEqual(batch.locator('span span').all_inner_texts(),
                          ['2026-12 至 2027-01', '2027-03 至 2027-04', '2027-07'])
         self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth'))
@@ -268,10 +268,16 @@ class AppNavigationTests(unittest.TestCase):
         detail = self.register_reconciliation()
         key = 'sample-group'
         issues = [
-            {'id': f'issue-{i}', 'type': 'source_conflict', 'severity': 'warning' if i == 0 else 'error',
+            {'id': f'issue-{i}', 'type': 'supply_gap', 'severity': 'warning' if i == 0 else 'error',
              'title': f'核对项{i}', 'detail': f'核对详情{i}', 'group_key': key if i else None}
             for i in range(4)
         ]
+        excluded = [
+            {'type': 'supply_gap', 'category': 'quality', 'title': '范围异常', 'detail': '甲'},
+            {'category': 'missing', 'title': '待补数据', 'detail': '乙'},
+            {'type': 'source_conflict', 'title': '来源冲突', 'detail': '丙'},
+        ]
+        issues[:0] = excluded
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {
             'groups': [{'key': key, 'model': '测试车型', 'period': '2026-12'}], 'issues': issues,
         }}
@@ -284,6 +290,7 @@ class AppNavigationTests(unittest.TestCase):
         self.assertIn('测试车型', panel.inner_text())
         self.assertIn('2026-12', panel.inner_text())
         visible = panel.inner_text()
+        self.assertIn('4 项业务风险', visible)
         self.assertLess(visible.index('核对项0'), visible.index('核对项1'))
         self.assertLess(visible.index('核对项1'), visible.index('核对项2'))
         self.assertNotIn('核对项3', panel.inner_text())
@@ -309,6 +316,13 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(identity['account'], 'local-debug')
         self.assertEqual(self.counts['GET', '/custom-sop/api/reconcile'], 0)
 
+        issues[:] = excluded
+        self.page.reload()
+        panel.get_by_text('本期暂无业务风险', exact=True).wait_for()
+        self.assertEqual(panel.locator('li').count(), 0)
+        self.assertTrue(toggle.is_hidden())
+        self.assertTrue(panel.locator('.reconciliation-link').is_hidden())
+
     def test_home_reconciliation_distinguishes_empty_and_failed_results(self):
         detail = self.register_reconciliation()
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {'groups': [], 'issues': []}}
@@ -317,18 +331,18 @@ class AppNavigationTests(unittest.TestCase):
         panel = self.page.get_by_role('region', name='异常对账')
         panel.get_by_text('暂时无法读取核对结果', exact=False).wait_for()
         self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'error')
-        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.assertNotIn('本期暂无业务风险', panel.inner_text())
         self.assertTrue(self.page.locator('#workbench-calendar').is_visible())
         self.status[detail] = 200
         panel.get_by_role('button', name='重试').click()
-        panel.get_by_text('本期暂无异常', exact=False).wait_for()
+        panel.get_by_text('本期暂无业务风险', exact=False).wait_for()
         self.assertEqual(panel.locator('[role="status"]').get_attribute('data-tone'), 'ok')
         self.assertTrue(panel.locator('.reconciliation-link').is_hidden())
         # Same-account background refresh keeps the panel stable without clearing.
         self.json_responses[detail] = {
             'week_of': '2026-12-07', 'months': ['2026-12'],
             'result': {'groups': [], 'issues': [
-                {'id': 'bg-1', 'type': 'source_conflict', 'severity': 'warning', 'title': '后台核对项', 'detail': '详情'}
+                {'id': 'bg-1', 'category': 'risk', 'severity': 'warning', 'title': '后台核对项', 'detail': '详情'}
             ]}
         }
         self.page.evaluate("() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }")
@@ -343,11 +357,11 @@ class AppNavigationTests(unittest.TestCase):
         self.navigate('alpha')
         self.navigate('home')
         panel.get_by_text('暂无对账周报', exact=False).wait_for()
-        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.assertNotIn('本期暂无业务风险', panel.inner_text())
 
     def test_same_account_failed_refresh_marks_previous_report_and_clears_on_retry(self):
         detail = self.register_reconciliation()
-        issue = {'title': '新核对项', 'detail': '原始说明', 'type': 'new_rule', 'group_key': 'missing'}
+        issue = {'title': '新核对项', 'detail': '原始说明', 'type': 'new_rule', 'category': 'risk', 'group_key': 'missing'}
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12'],
                                        'result': {'groups': [], 'issues': [issue]}}
         self.page.reload()
@@ -365,10 +379,10 @@ class AppNavigationTests(unittest.TestCase):
             panel.get_by_role('button', name='重试').click()
         panel.get_by_role('button', name='重试').wait_for()
         self.assertIn('更新失败', panel.inner_text())
-        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.assertNotIn('本期暂无业务风险', panel.inner_text())
         self.json_responses[detail]['result']['issues'] = []
         panel.get_by_role('button', name='重试').click()
-        panel.get_by_text('本期暂无异常', exact=True).wait_for()
+        panel.get_by_text('本期暂无业务风险', exact=True).wait_for()
         self.assertNotIn('新核对项', panel.inner_text())
         self.assertNotIn('更新失败', panel.inner_text())
 
@@ -390,7 +404,7 @@ class AppNavigationTests(unittest.TestCase):
         send = """account => document.querySelector('#portal').contentWindow.postMessage(
             {account, roleCode: 1, roleName: '计划员'}, location.origin)"""
         self.page.evaluate(send, 'account-a')
-        panel.get_by_text('本期暂无异常', exact=False).wait_for()
+        panel.get_by_text('本期暂无业务风险', exact=False).wait_for()
         self.assertEqual(json.loads(unquote(self.reconcile_headers[detail]))['account'], 'account-a')
         self.status[detail] = 503
         self.page.evaluate(send, 'account-b')
@@ -404,7 +418,7 @@ class AppNavigationTests(unittest.TestCase):
         self.page.evaluate(send, '')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
         gate.set()
-        self.assertNotIn('本期暂无异常', panel.inner_text())
+        self.assertNotIn('本期暂无业务风险', panel.inner_text())
         self.assertNotIn('2026-12-07 周报', panel.inner_text())
 
     def open_calendar(self, entries, subjects, *, catalog_status=200):
@@ -622,7 +636,7 @@ class AppNavigationTests(unittest.TestCase):
         self.config['platform']['accessScope'] = 'first'
         path = self.register_reconciliation()
         self.json_responses[path] = {'week_of': '2026-12-07', 'months': ['2026-12'], 'result': {
-            'groups': [], 'issues': [{'title': '旧核对记录', 'detail': '旧核对说明'}]}}
+            'groups': [], 'issues': [{'category': 'risk', 'title': '旧核对记录', 'detail': '旧核对说明'}]}}
         self.page.reload()
         self.page.get_by_text('旧核对记录').wait_for()
         self.assertTrue(self.page.locator('#workbench-calendar').is_hidden())
