@@ -150,16 +150,26 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 ### B 正在本机试运行时更新程序
 
 1. 保留同层可用的 `0` 包和之前的程序包。`2` 包从上次成功试运行的版本中读取未选应用。首次试运行、缺少原包或使用隔离副本时，请用 `0` 或 `1` 整包。
-2. 在旧看板保存正在编辑的内容，等导入、导出和后台维护结束。**直接双击新包的 `preview.cmd`**，跳过 `stop-preview.cmd` 和 `prepare.cmd`。旧服务会在预检期间继续运行。启用 SOP 时，预检还会确认车型规则库是可读的 SQLite 文件。预检失败时旧服务保持运行。若开始切换后新版启动失败，查启动日志中的上次成功版本，确认服务已停和数据兼容后再启动旧版。
-3. 试运行切换时会短暂重启整套服务，暂停查询和保存。等窗口显示新版就绪，使用自动打开的新页面。网址仍使用 `4173` 端口。若要继续用原来的标签页，先刷新整个工作台。
+2. 保存正在编辑的内容，等导入、导出和维护操作结束。**直接双击新包的 `preview.cmd`**，不用先运行 `stop-preview.cmd` 或 `prepare.cmd`。预检期间旧服务继续运行。复用环境时先核对 Python 依赖，再检查运行目录。检查超过 10 秒会记录进度。
+3. 看窗口显示的切换方式，等更新完成后刷新相应看板。入口仍是 `http://127.0.0.1:4173/`。
 
-成功后在 `planhub-runtime/native-direct.json` 查看 `versions`。用 `2` 更新后，`releaseSources` 还会列出每个应用实际使用的版本目录，**这些目录仍在使用，请保留**。多次按应用更新后，想整理旧包时可先用 `1` 整包成功切换，保留当前整包和提供环境的 `0` 包。
+   | 窗口提示 | 影响 |
+   |---|---|
+   | 门户及未选应用继续运行 | `2` 包只选了子应用。所选入口暂时不可用，已收到的请求最多等待 120 秒，超时会取消切换。其他网页可以继续使用。 |
+   | 整体切换或正在停止旧服务 | 首次从旧版后台升级、更新门户、使用新整包，或运行环境、账号、配置、启动程序变化时，整套服务会短暂重启。 |
 
-窗口会显示从请求停止旧服务到新版就绪的实际秒数。窗口关闭后，也可以在 `planhub-runtime/native-direct.json` 查 `switchSeconds`。若旧服务已停、新服务启动失败，请按窗口提示查看 `planhub-runtime/logs/`，解决问题后再次双击新包的 `preview.cmd`。
+**如果切换失败**，打开 `planhub-runtime/logs/deployment/` 最新的 `*-preview-*.log`。预检失败不会停止旧服务。按应用切换时，若任一新版启动或健康检查失败，后台会尝试恢复本批已切换的原程序，记录恢复结果。业务数据不会回退。若某个应用恢复失败，对应入口暂停，查看 `logs/<应用ID>/stderr.log`。若整体切换后启动失败，确认服务已停、数据兼容后再启动旧版。
 
-**如果切换前提示 `Selected Python is missing dependency: scipy`**，说明 B 上可供复用的旧环境缺少新版需要的依赖。原来正在运行的预览此时仍可使用。
+成功后在 `planhub-runtime/native-direct.json` 查看各应用的 `versions` 和切换耗时 `switchSeconds`。只重启部分应用时，`updatedApplications` 列出本次更新项。`releaseSources` 列出的版本目录仍在使用，**请保留这些目录及提供环境的 `0` 包**。需要整理旧包时，可先成功切换到 `1` 整包。
 
-1. 在 A 核对 `config.local/publish.json` 的 `runtimePython`。使用默认环境时，在工作台根目录运行 `..\.venv\Scripts\python.exe -c "import scipy; print(scipy.__version__)"`。若导入失败，用这个解释器按新版应用的依赖清单补齐依赖。
+### B 提示 Python is missing dependency
+
+1. 在日志中查看缺少的依赖和 `required by` 后面的应用路径。例如 `releases/forecast/payload/requirements.txt` 指向销量预测。回到 A，在工作台源码目录用 `config.local/publish.json` 的 `runtimePython` 安装该应用依赖。以销量预测缺少 `playwright`、使用默认解释器为例，在 PowerShell 执行下面的命令。
+
+   ```powershell
+   ..\.venv\Scripts\python.exe -m pip install -r ..\销量预测\requirements.txt
+   ```
+
 2. 在 A 双击 `发布应用.bat`，选 **0**。打包完成后，把整个新版本文件夹复制到 B，与原有的 `planhub-runtime/` 并排放置。
 3. 保存旧看板上正在编辑的内容，双击**新完整包**里的 `preview.cmd`。它会使用自带的环境和 B 原有的数据目录。此次程序更新无需重跑 `prepare.cmd` 或复制业务数据。
 

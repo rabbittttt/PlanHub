@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 
 export const HEALTH_PATH='/api/portal/health';
 export const STOP_PATH='/api/portal/stop';
+const UPDATE_PATH='/api/portal/update-applications';
 const APP_ID='planhub-local-portal';
 const SCRIPTS=path.dirname(fileURLToPath(import.meta.url));
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
@@ -108,7 +109,8 @@ export async function unregisterPortal(root,runtime){
   catch(error){if(error.code!=='ENOENT')console.warn('无法清理门户实例记录：'+error.message);}
 }
 export function handlePortalControl(request,response,runtime,pathname){
-  if(!runtime||![HEALTH_PATH,STOP_PATH].includes(pathname))return false;
+  const update=pathname===UPDATE_PATH&&typeof runtime?.update==='function';
+  if(!runtime||(!update&&![HEALTH_PATH,STOP_PATH].includes(pathname)))return false;
   const json=(status,value)=>{const body=Buffer.from(JSON.stringify(value));response.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Content-Length':body.length,'X-Content-Type-Options':'nosniff'});response.end(request.method==='HEAD'?undefined:body);};
   const host=request.headers.host;
   const hosts=new Set(['127.0.0.1:'+runtime.identity.port,'localhost:'+runtime.identity.port]);
@@ -119,8 +121,53 @@ export function handlePortalControl(request,response,runtime,pathname){
   const supplied=request.headers['x-planhub-control'];
   const valid=typeof supplied==='string'&&Buffer.byteLength(supplied)===Buffer.byteLength(runtime.token)&&crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(runtime.token));
   if(request.socket.remoteAddress!=='127.0.0.1'||!valid){json(403,{error:'Local control token required'});return true;}
+  if(runtime.updating){json(409,{error:'应用正在切换，请等待本次更新完成。'});return true;}
+  if(update){
+    if(!/^[1-9]\d{0,3}$/.test(request.headers['content-length'])||Number(request.headers['content-length'])>1024){
+      request.resume();json(400,{error:'Invalid update request'});return true;
+    }
+    void serveUpdate(request,response,runtime);
+    return true;
+  }
   if(!runtime.stop){json(503,{error:'Portal is not ready'});return true;}
   json(202,{stopping:true});setImmediate(()=>runtime.stop());return true;
+}
+// The existing authenticated loopback control channel carries only a sibling
+// folder name and plan identifiers. Never accept commands or a serialized plan.
+async function serveUpdate(request,response,runtime){
+  runtime.updating=true;
+  response.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'});
+  const send=value=>{if(!response.destroyed)response.write(JSON.stringify(value)+'\n');};
+  const heartbeat=setInterval(()=>send({}),15000);
+  try{
+    let body='';
+    request.setEncoding('utf8');
+    for await(const chunk of request)body+=chunk;
+    await runtime.update(JSON.parse(body),message=>send({message}));
+    send({updated:true});
+  }catch(error){send({error:error.message});}
+  finally{clearInterval(heartbeat);runtime.updating=false;response.end();}
+}
+export async function requestPortalUpdate(root,running,folder,configId){
+  const record=JSON.parse(await readFile(recordPath(root,running.port,running.instanceId),'utf8'));
+  if(record.instanceId!==running.instanceId||record.pid!==running.pid||record.configId!==running.configId||
+     record.workspaceId!==await workspaceId(root)||!/^[a-f0-9]{64}$/.test(record.token))throw new Error('门户实例记录不匹配，未切换应用。');
+  const response=await fetch('http://127.0.0.1:'+running.port+UPDATE_PATH,{
+    method:'POST',redirect:'error',headers:{'X-PlanHub-Control':record.token},
+    body:JSON.stringify({folder,from:running.configId,to:configId})
+  });
+  if(!response.ok){await response.body?.cancel();throw new Error('当前门户未接受应用更新请求（HTTP '+response.status+'）。');}
+  let pending='',updated=false;
+  for await(const part of response.body.pipeThrough(new TextDecoderStream())){
+    const lines=(pending+part).split('\n');pending=lines.pop();
+    for(const line of lines){
+      const result=JSON.parse(line);
+      if(result.error)throw new Error(result.error);
+      if(result.message)console.log(result.message);
+      if(result.updated)updated=true;
+    }
+  }
+  if(!updated)throw new Error('未收到应用更新确认，请核对试运行日志和版本回执。');
 }
 function portalPortClosed(port){
   return new Promise(resolve=>{

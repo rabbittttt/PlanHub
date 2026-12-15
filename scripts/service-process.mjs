@@ -1,4 +1,4 @@
-import {spawn,spawnSync} from 'node:child_process';
+import {execFile,spawn,spawnSync} from 'node:child_process';
 import {mkdirSync,openSync,closeSync,statSync,renameSync,writeSync,createWriteStream} from 'node:fs';
 import path from 'node:path';
 
@@ -46,7 +46,7 @@ export function spawnService(command,args,{logDirectory,ipc=false,...options}) {
 // Always signal synchronously (including process exit), but allow callers to
 // wait for the child's handles to close before reporting shutdown or cleanup.
 const stopping = new WeakMap();
-export function stopService(child) {
+export function stopService(child,{nonBlocking=false}={}) {
   if (!child?.pid) return Promise.resolve(true);
   if (stopping.has(child)) return stopping.get(child);
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
@@ -61,14 +61,21 @@ export function stopService(child) {
     child.once(event, () => { clearTimeout(timeout); resolve(true); });
   });
   stopping.set(child, closed);
-  terminate(child);
+  terminate(child,nonBlocking);
   return closed;
 }
-function terminate(child) {
+function terminate(child,nonBlocking) {
   if(process.platform==='win32') {
     // A Windows venv launcher can own a second Python process. Stop only this
     // child tree created by the portal; never target unrelated/reused services.
     const command=path.join(process.env.SystemRoot,'System32','taskkill.exe');
+    if(nonBlocking){
+      // Keep the gateway responsive while Windows stops one owned service.
+      execFile(command,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:10000},error=>{
+        if(error&&child.exitCode===null&&child.signalCode===null)child.kill();
+      });
+      return;
+    }
     const result=spawnSync(command,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:10000});
     if(!result.error&&result.status===0)return;
   }

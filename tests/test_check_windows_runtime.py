@@ -25,6 +25,22 @@ class Distribution:
 
 
 class RuntimeCompatibilityTest(unittest.TestCase):
+    def test_missing_runtime_dependency_identifies_the_application(self):
+        def lookup(name):
+            if name == "playwright":
+                raise runtime.metadata.PackageNotFoundError(name)
+            return Distribution("1.0")
+
+        with tempfile.TemporaryDirectory() as directory:
+            files = []
+            for app, requirement in [("first", "example"), ("forecast", "playwright>=1.50,<2")]:
+                file = Path(directory) / app / "payload" / "requirements.txt"
+                file.parent.mkdir(parents=True)
+                file.write_text(requirement, encoding="utf-8")
+                files.append(file)
+            with self.assertRaisesRegex(runtime.RuntimeCompatibilityError, "missing dependency: playwright .*forecast.*requirements.txt"):
+                runtime.check_releases(files, lookup)
+
     def test_runtime_metadata_requires_the_selected_interpreter_and_application_bootstrap(self):
         with tempfile.TemporaryDirectory(prefix="planhub-runtime-check-") as directory:
             root = Path(directory)

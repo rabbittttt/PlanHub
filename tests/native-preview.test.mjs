@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
+import {EventEmitter} from 'node:events';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {writeVehicleRules} from './vehicle-rule-fixture.mjs';
-import {access,mkdtemp,mkdir,writeFile,readFile,rm,readdir,unlink,cp,realpath} from 'node:fs/promises';
+import {access,mkdtemp,mkdir,writeFile,readFile,rm,readdir,unlink,cp,realpath,symlink} from 'node:fs/promises';
 
 // Keep fixture sockets off the user's fixed 4173 portal port. Exercise the same
 // launcher in a private temporary code copy, changing only its one exported
@@ -22,7 +23,7 @@ await writeFile(gatewayFile,gatewaySource.replace('export const LOCAL_PREVIEW_PO
 const fromHarness=name=>import(pathToFileURL(path.join(harness,name)).href);
 const {checkRulesDatabase,loadNativePlan,runNativePreview,startNativePreview,switchNativePreview,stopNativePreview,freePreviewPort}=await fromHarness('native-preview.mjs');
 const {spawnService}=await fromHarness('service-process.mjs');
-const {createPortalInstance,registerPortal,unregisterPortal,probePortal,workspaceId}=await fromHarness('portal-instance.mjs');
+const {createPortalInstance,registerPortal,unregisterPortal,probePortal,workspaceId,requestPortalUpdate}=await fromHarness('portal-instance.mjs');
 const {createServer}=await fromHarness('dev-server.mjs');
 const {runtimeContract}=await fromHarness('delivery-validation.mjs');
 const {LOCAL_PREVIEW_PORT:PORT,LOCAL_PREVIEW_ORIGIN:ORIGIN}=await fromHarness('local-preview-gateway.mjs');
@@ -342,6 +343,139 @@ test('detached preview reuses the owned actual mapping after a preferred static 
   await stopNativePreview(f.runtimeRoot);await freePreviewPort(PORT);assert.equal(foreign.listening,true);
 });
 
+test('request timeout leaves services alone and a failed recovery only blocks its own route',async()=>{
+  const {previewUpdates}=await fromHarness('preview-update.mjs');
+  const calls=[],response=new EventEmitter();
+  const current={releases:{a:'old',b:'old'}};
+  const next={manifest:{applications:['a','b']},versions:{a:'new',b:'new'},releases:{a:'new',b:'new'}};
+  const updates=previewUpdates({
+    prepare:async()=>({current,next}),stopping:()=>false,drainMs:0,settleMs:0,
+    replace:async(id,version)=>{calls.push([id,version]);if(id==='b')throw new Error('failed');},
+    check:async()=>{},commit:()=>assert.fail('failed updates cannot commit')
+  });
+  const update=()=>updates.update({},()=>{});
+  assert.ok(updates.acceptRequest('a',response));
+  await assert.rejects(update(),/仍有请求未完成/);
+  assert.deepEqual(calls,[]);
+  response.emit('close');
+  await assert.rejects(update(),/恢复失败/);
+  assert.deepEqual(calls,[['a','new'],['b','new'],['b','old'],['a','old']]);
+  assert.ok(updates.acceptRequest('a',response));
+  assert.ok(!updates.acceptRequest('b',response));
+  assert.ok(updates.acceptRequest('other',response));
+});
+
+test('live batch drains selected requests, preserves the other child PID and recovers the batch after failure',async t=>{
+  const f=await fixture(t),live=path.join(f.root,'planhub-runtime'),full=path.join(f.root,'planhub-001');
+  const marker=path.join(live,'native-direct.json'),ports=path.join(live,'native-ports.json');
+  const source={...f.config,publicOrigin:'https://company.example.invalid'};delete source.preview;
+  await put(path.join(live,'config.json'),source);
+  await put(path.join(live,'native-preview.json'),{...f.config,preview:{...f.config.preview,mode:'direct',sourceConfigHash:sha(JSON.stringify(source)).toUpperCase()}});
+  const ids=['leads','forecast','other'];
+  const bindings={planhub:{type:'static',port:4173,healthPath:'/'}};
+  for(const id of ids){
+    let port;
+    do{port=await unusedPort();}while(Object.values(bindings).some(item=>item.port===port)||port===PORT);
+    bindings[id]={type:'service',port,healthPath:'/healthz',healthExpected:{ok:true,app:id},arguments:['-B','{payload}/server.py','--port','{port}']};
+  }
+  async function bundle(name,selected,complete=false){
+    const directory=path.join(f.root,name);
+    for(const file of ['launcher','deploy.ps1','compose.json','build-docker.ps1',...(complete?['runtime']:[])]){
+      await cp(path.join(f.packageRoot,file),path.join(directory,file),{recursive:true});
+    }
+    await put(path.join(directory,'bindings.json'),bindings);
+    if(complete)await release(directory,'planhub',{'index.html':'portal','config/apps.json':JSON.stringify({groups:[{apps:ids.map(id=>({id,enabled:true}))}]})});
+    for(const id of selected){
+      await release(directory,id,{'server.py':'# '+name,'requirements.txt':''},'service');
+      const manifest=path.join(directory,'releases',id,'app-release.json');
+      await put(manifest,{...await readJson(manifest),version:name});
+    }
+    const applications=complete?['planhub',...ids]:selected;
+    await put(path.join(directory,'delivery.json'),{...f.manifest,complete,...(complete?{}:{selective:true,runtimeMode:'reuse'}),
+      applications,contractHash:sha(JSON.stringify(runtimeContract(bindings))),files:await hashFiles(directory),
+      versions:Object.fromEntries(applications.map(id=>[id,id==='planhub'?'fixture-v1':name]))});
+    return directory;
+  }
+  await bundle('planhub-001',ids,true);
+  const next=await bundle('planhub-002',['leads']),broken=await bundle('planhub-003',['leads','forecast']);
+  const gate=path.join(live,'finish-save');
+  await put(f.fake,`import http from 'node:http';import fs from 'node:fs';
+    const [id,version,port,gate]=process.argv.slice(2);
+    if(id==='forecast'&&version==='planhub-003')process.exit(9);
+    http.createServer((req,res)=>{
+      if(req.url==='/healthz')return res.end(JSON.stringify({ok:true,app:id}));
+      if(req.url==='/save'){
+        req.resume();res.write('saving');
+        const timer=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(timer);res.end(' done');}},10);
+      }else res.end(version);
+    }).listen(Number(port),'127.0.0.1');`);
+  const plan=await loadNativePlan(full,live);
+  const launched=[];
+  const server=await runNativePreview(plan,{settleMs:100,serviceTimeoutMs:5000,startService:(_cmd,args,options)=>{
+    const id=path.basename(path.dirname(options.cwd)),version=path.basename(path.resolve(options.cwd,'../../..'));
+    launched.push(id+':'+version);
+    return spawnService(process.execPath,[f.fake,id,version,args.at(-1),gate],options);
+  }});
+  const initial=await probePortal(PORT),before=await readJson(ports);
+  await put(marker,{schemaVersion:1,mayBeRunning:true,packageDirectory:full,versions:plan.versions,confirmedAt:new Date().toISOString(),
+    configId:initial.configId,instanceId:initial.instanceId,releaseSources:plan.releaseSources});
+  const update=async directory=>{
+    const candidate=await loadNativePlan(directory,live,{probe:async()=>{}});
+    return requestPortalUpdate(live,await probePortal(PORT),path.basename(directory),candidate.configId);
+  };
+  const read=async id=>(await fetch(ORIGIN+'/'+id+'/')).text();
+  assert.equal((await fetch(ORIGIN+'/api/portal/update-applications',{method:'POST',body:'{}'})).status,403);
+  await assert.rejects(requestPortalUpdate(live,initial,'../outside',initial.configId),/不匹配/);
+  const save=await fetch(ORIGIN+'/leads/save',{method:'POST',body:'draft'});
+  const switching=update(next);
+  try{
+    for(let i=0;i<250;i++){
+      const response=await fetch(ORIGIN+'/leads/');await response.text();
+      if(response.status===503)break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal((await fetch(ORIGIN+'/leads/')).status,503);
+    assert.equal(await read('other'),'planhub-001');
+    assert.deepEqual((await readJson(ports)).processes,before.processes);
+  }finally{await put(gate,'finish');await switching;}
+  assert.equal(await save.text(),'saving done');
+  const after=await readJson(ports),confirmed=await readJson(marker);
+  assert.equal(after.instanceId,initial.instanceId);
+  assert.notEqual(after.processes.leads,before.processes.leads);
+  assert.equal(after.processes.forecast,before.processes.forecast);
+  assert.equal(await read('leads'),'planhub-002');
+  await assert.rejects(update(broken),/已恢复本批原版本/);
+  assert.deepEqual(await readJson(marker),confirmed);
+  assert.equal((await readJson(ports)).processes.other,before.processes.other);
+  assert.equal(server.runtime.identity.configId,confirmed.configId);
+  assert.equal(await read('leads'),'planhub-002');
+  assert.equal(await read('forecast'),'planhub-001');
+  assert.equal(await read('other'),'planhub-001');
+  assert.deepEqual(launched.slice(-4),['leads:planhub-003','forecast:planhub-003','forecast:planhub-001','leads:planhub-002']);
+  await update(await bundle('planhub-004',['leads','forecast']));
+  const final=await readJson(marker);
+  assert.deepEqual(final.updatedApplications,['leads','forecast']);
+  assert.equal(final.instanceId,initial.instanceId);
+  assert.equal((await readJson(ports)).processes.other,before.processes.other);
+  assert.equal(await read('leads'),'planhub-004');
+  assert.equal(await read('forecast'),'planhub-004');
+  await stopNativePreview(live);
+  await assert.rejects(access(ports),{code:'ENOENT'});
+});
+
+test('runtime tree still rejects nested links and checks the runtime before scanning data',async t=>{
+  const f=await fixture(t,{dynamic:false}),link=path.join(f.runtimeRoot,'database','nested');
+  await mkdir(path.dirname(link),{recursive:true});
+  await symlink(f.root,link,'junction');
+  await assert.rejects(loadNativePlan(f.packageRoot,f.runtimeRoot),/Linked preview/);
+  const reuse=path.join(f.root,'planhub-reuse');
+  await cp(f.packageRoot,reuse,{recursive:true,filter:file=>path.basename(file)!=='runtime'});
+  const files=await hashFiles(reuse);delete files['delivery.json'];
+  await put(path.join(reuse,'delivery.json'),{...f.manifest,files,runtimeMode:'reuse'});
+  await assert.rejects(loadNativePlan(reuse,f.runtimeRoot),/No verified compatible sibling/);
+  await unlink(link);
+});
+
 test('successive selective switches retain each last confirmed release and preflight all reused files',{skip:process.platform!=='win32'},async t=>{
   const f=await fixture(t,{dynamic:false,staticChild:true}),live=path.join(f.root,'planhub-runtime');
   const source={...f.config,publicOrigin:'https://planhub.example.org'};delete source.preview;
@@ -366,12 +500,14 @@ test('successive selective switches retain each last confirmed release and prefl
   const child=await update('planhub-002','leads','child v2'),portal=await update('planhub-003','planhub','home v3');
   const launch=directory=>switchNativePreview(directory,live,'DEPT\\user',{settleMs:100,timeoutMs:15000});
   await assert.rejects(launch(child),/上次成功试运行/);
-  await launch(full);
+  const original=await launch(full);
   const baseline=await readJson(marker);
   assert.equal(baseline.releaseSources.leads.directory,full);
   delete baseline.releaseSources; // Previous full deliveries stored one packageDirectory.
   await put(marker,baseline);
-  await launch(child);
+  const changed=await launch(child);
+  assert.equal(changed.instanceId,original.instanceId);
+  assert.deepEqual(changed.updatedApplications,['leads']);
   assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
   assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');
   const first=await readJson(marker);
@@ -383,6 +519,7 @@ test('successive selective switches retain each last confirmed release and prefl
   assert.deepEqual(await readJson(marker),first);
   await put(previousFile,'child v2');
   const current=await launch(portal);
+  assert.notEqual(current.instanceId,original.instanceId);
   assert.equal((await launch(portal)).instanceId,current.instanceId);
   assert.equal(await (await fetch(ORIGIN)).text(),'home v3');
   assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');

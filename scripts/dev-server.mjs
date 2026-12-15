@@ -101,6 +101,10 @@ export function createServer({
       headers['Cache-Control'] = 'private, no-store';
       response.setHeader('Cache-Control', headers['Cache-Control']);
     }
+    if (appId && runtime?.acceptRequest && !runtime.acceptRequest(appId, response)) {
+      request.resume();
+      return send(503, 'Service unavailable', {'Retry-After':'3'});
+    }
     if (proxyEntry) {
       const [id, app] = proxyEntry;
       try {

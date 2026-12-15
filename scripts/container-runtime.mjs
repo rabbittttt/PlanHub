@@ -109,10 +109,10 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   const applications={};
   for(const [id,binding] of Object.entries(bindings)){
     if(['planhub','sop'].includes(id))continue;
-    applications[id]={type:'proxy',target:`http://127.0.0.1:${binding.port}`,stripPrefix:binding.stripPrefix!==false,rootRoutes:[]};
+    applications[id]={type:'proxy',get target(){return `http://127.0.0.1:${binding.port}`;},stripPrefix:binding.stripPrefix!==false,rootRoutes:[]};
     if(id==='vehicle-config')applications[id].headersForRequest=req=>({'x-config-proxy-key':config.vehicleSecret,'x-config-user':req.portalActor});
   }
-  const sopProxy=bindings.sop?{port:bindings.sop.port,secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
+  const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
   const appAccess=loadPortalAccess(payload,bindings,config,root);
   return createServer({
     root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,

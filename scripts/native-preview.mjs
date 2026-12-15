@@ -2,10 +2,10 @@
 import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {access,lstat,open,readdir,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {parseArgs} from 'node:util';
+import {parseArgs,promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {validateDelivery,validateReleases,validateBindings,hashFile,DELIVERY_SCHEMA,DELIVERY_PLATFORM} from './delivery-validation.mjs';
 import {readRelease,validatePythonEntry} from './release-validation.mjs';
@@ -14,8 +14,9 @@ import {releaseSopGateway,containerSpec,checkService,createContainerPortal,loadP
 import {startLocalPreviewPortal,LOCAL_PREVIEW_PORT,LOCAL_PREVIEW_ORIGIN} from './local-preview-gateway.mjs';
 import {createServer} from './dev-server.mjs';
 import {spawnService,stopService} from './service-process.mjs';
-import {createPortalInstance,registerPortal,unregisterPortal,probePortal,stopPortal,workspaceId} from './portal-instance.mjs';
+import {createPortalInstance,registerPortal,unregisterPortal,probePortal,requestPortalUpdate,stopPortal,workspaceId} from './portal-instance.mjs';
 import {probeWindowsRuntime,resolveWindowsRuntime} from './windows-runtime.mjs';
+import {previewUpdates} from './preview-update.mjs';
 
 const SELF=fileURLToPath(import.meta.url);
 const PORT=LOCAL_PREVIEW_PORT;
@@ -36,12 +37,33 @@ export async function freePreviewPort(port){
   });
 }
 async function noTreeLinks(root){
-  await noPreviewLinks(root);
-  for(const entry of await readdir(root,{withFileTypes:true})){
-    const filename=path.join(root,entry.name);await noPreviewLinks(filename);
-    if(entry.isDirectory())await noTreeLinks(filename);
-    else if(!entry.isFile())throw new Error('Non-file snapshot entries are not allowed: '+filename);
-  }
+  // The root and its ancestors have been checked. Dirents describe the entry
+  // itself, so we need not stat the entire chain of parents for every file.
+  const pending=[root],started=Date.now();
+  let directories=0,files=0;
+  const progress=()=>console.log('运行目录已检查 '+directories+' 个目录、'+files+' 个文件，耗时 '+((Date.now()-started)/1000).toFixed(1)+' 秒。');
+  const timer=setInterval(progress,10000);
+  try{
+    while(pending.length){
+      const directory=pending.pop();
+      if(!(await lstat(directory)).isDirectory())throw new Error('Linked preview paths are not allowed: '+directory);
+      for(const entry of await readdir(directory,{withFileTypes:true})){
+        if(entry.isFile())files++;
+        else if(entry.isDirectory())pending.push(path.join(directory,entry.name));
+        else throw new Error('Linked preview paths and non-file entries are not allowed: '+path.join(directory,entry.name));
+      }
+      directories++;
+    }
+    progress();
+  }finally{clearInterval(timer);}
+}
+function previewConfigId({packageRoot,manifest,releaseSources,config,runtimeDirectory,runtimeFingerprint}){
+  return digest(JSON.stringify({packageRoot,delivery:manifest,releaseSources,config,runtimeDirectory,runtimeFingerprint}));
+}
+// Only child payloads may change while the gateway stays alive.
+function workerSignature({manifest,config,runtimeDirectory,runtimeFingerprint}){
+  const launcher=Object.entries(manifest.files).filter(([name])=>name.startsWith('launcher/')).sort();
+  return digest(JSON.stringify([launcher,manifest.contractHash,config,runtimeDirectory,runtimeFingerprint]));
 }
 // Only the last successful preview identifies which immutable releases to reuse.
 // Keep a flat map so retrying a failed switch never follows a chain of patches.
@@ -103,7 +125,7 @@ async function resolvePreviewApplications(delivery,runtimeRoot){
   console.log('本次更新：'+manifest.applications.join(', ')+'。其余应用沿用上次试运行成功的版本。');
   return {...delivery,releases,releaseSources,versions:{...confirmed.versions,...manifest.versions}};
 }
-export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
+export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe}={}){
   packageRoot=path.resolve(packageRoot);runtimeRoot=path.resolve(runtimeRoot);
   await noPreviewLinks(runtimeRoot);
   const previewRoot=path.join(path.dirname(packageRoot),'planhub-preview');
@@ -112,6 +134,9 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
   if(inside(packageRoot,runtimeRoot)||inside(runtimeRoot,packageRoot))throw new Error('Preview data must be outside the program package.');
   console.log('正在核对交付清单和文件校验值：'+packageRoot);
   const delivery=await resolvePreviewApplications(await validateDelivery(packageRoot,{requireComplete:!direct}),runtimeRoot);
+  console.log(delivery.manifest.runtimeMode==='reuse'?'正在核对同层完整包及其环境是否满足新版应用依赖。':'正在核对包内 Windows 运行环境。');
+  const windowsRuntime=await resolveWindowsRuntime(delivery,{probe});
+  console.log('本次选用的 Windows 运行环境：'+windowsRuntime.directory);
   console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
@@ -127,9 +152,6 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
       try{if((await readJson(path.join(runtimeRoot,name)))[field]!==false)throw new Error('Stop Docker services before direct local startup.');}catch(error){if(error.code!=='ENOENT')throw error;}
     }
   }else if(inside(runtimeRoot,path.resolve(config.preview.sourceDirectory))||inside(path.resolve(config.preview.sourceDirectory),runtimeRoot))throw new Error('Source data and preview snapshot must be separate.');
-  console.log(delivery.manifest.runtimeMode==='reuse'?'正在核对同层完整包及其环境是否满足新版应用依赖。':'正在核对包内 Windows 运行环境。');
-  const windowsRuntime=await resolveWindowsRuntime(delivery);
-  console.log('本次选用的 Windows 运行环境：'+windowsRuntime.directory);
   const python=windowsRuntime.python;
   if(Object.values(delivery.releases).some(release=>release.manifest.type==='service'))await access(python);
   const bindings={};
@@ -139,8 +161,8 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig}={}){
     bindings[id]={...binding};
   }
   const source=path.resolve(config.preview.sourceDirectory);await noPreviewLinks(source);
-  const configId=digest(JSON.stringify({packageRoot,delivery:delivery.manifest,releaseSources:delivery.releaseSources,config,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint}));
-  return {...delivery,packageRoot,runtimeRoot,config,configId,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
+  const plan={...delivery,packageRoot,runtimeRoot,config,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
+  return {...plan,configId:previewConfigId(plan)};
 }
 async function existing(plan,expectedIdentity){
   const running=await probePortal(plan.port);if(!running)return false;
@@ -148,7 +170,7 @@ async function existing(plan,expectedIdentity){
   if(running.workspaceId!==await workspaceId(plan.runtimeRoot)||running.configId!==plan.configId)throw new Error('Another package or snapshot is running. Stop it with its stop-preview.cmd first.');
   const record=await readPortRecord(plan,running);
   for(const [id,binding] of Object.entries(plan.bindings))if(id!=='planhub'){
-    if(!verifyNativeListener({pid:record.processes[id]},record.ports[id]))throw new Error('A preview backend is no longer listening. Stop this preview before restarting.');
+    if(!await verifyNativeListener({pid:record.processes[id]},record.ports[id]))throw new Error('A preview backend is no longer listening. Stop this preview before restarting.');
     await checkService(id,{...binding,port:record.ports[id]},plan.config);
   }
   return true;
@@ -161,7 +183,8 @@ async function readPortRecord({runtimeRoot,bindings},running){
   if(record.schemaVersion!==1||record.pid!==running.pid||record.instanceId!==running.instanceId||record.configId!==running.configId||owner.pid!==running.pid||typeof owner.lease!=='string'||owner.lease!==record.lease||!record.ports||Array.isArray(record.ports)||Object.keys(record.ports).sort().join('|')!==ids.join('|')||!record.processes||Array.isArray(record.processes)||Object.keys(record.processes).sort().join('|')!==ids.join('|'))throw new Error('Running preview port record does not match its owned process. Stop this preview before restarting.');
   for(const id of ids){
     const port=record.ports[id],pid=record.processes[id];
-    if(!Number.isInteger(port)||port<1024||port>65535||ports.has(port)||!Number.isInteger(pid)||pid<=0||(bindings?.[id].type==='static'&&pid!==running.pid))throw new Error('Invalid running preview port mapping. Stop this preview before restarting.');ports.add(port);
+    const offline=pid===null&&running.updateProtocol===1;
+    if(!Number.isInteger(port)||port<1024||port>65535||ports.has(port)||(!offline&&(!Number.isInteger(pid)||pid<=0||(bindings?.[id].type==='static'&&pid!==running.pid))))throw new Error('Invalid running preview port mapping. Stop this preview before restarting.');ports.add(port);
   }
   return record;
 }
@@ -188,12 +211,13 @@ async function allocateBackendBindings(plan){
     return {bindings,reservations};
   }catch(error){await Promise.allSettled([...reservations.values()].map(reservation=>reservation.release()));throw error;}
 }
-function verifyNativeListener(child,port){
+const runFile=promisify(execFile);
+async function verifyNativeListener(child,port){
   if(process.platform!=='win32')return true;
   const fail=message=>{const error=new Error(message);error.code='PREVIEW_PORT_OWNERSHIP';return error;};
   const executable=path.join(process.env.SystemRoot,'System32','netstat.exe');
-  const result=spawnSync(executable,['-ano','-p','tcp'],{windowsHide:true,encoding:'utf8',timeout:10000,maxBuffer:4*1024*1024});
-  if(result.error||result.status!==0)throw fail('Could not verify the owned backend listener on port '+port+'. No existing program will be reused.');
+  const result=await runFile(executable,['-ano','-p','tcp'],{windowsHide:true,encoding:'utf8',timeout:10000,maxBuffer:4*1024*1024})
+    .catch(()=>{throw fail('Could not verify the owned backend listener on port '+port+'. No existing program will be reused.');});
   const listener=new RegExp('^\\s*TCP\\s+127\\.0\\.0\\.1:'+port+'\\s+0\\.0\\.0\\.0:0\\s+LISTEN(?:ING)?\\s+(\\d+)\\s*$','i');
   const owners=result.stdout.split(/\r?\n/).map(line=>line.match(listener)).filter(Boolean).map(match=>Number(match[1]));
   if(!owners.length)return false;
@@ -236,14 +260,55 @@ export async function checkRulesDatabase(filename){
     throw new Error('SOP 车型规则库不可用，请核对文件及读取权限：'+filename+' ('+(error.code??error.message)+')',{cause:error});
   }
 }
-export async function runNativePreview(plan,{startService=spawnService,serviceTimeoutMs=90000}={}){
+async function prepareLiveUpdate(plan,identity,request){
+  const {folder,from,to}=request;
+  if(typeof folder!=='string'||!/^planhub-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder)||/^planhub-(runtime|preview)$/i.test(folder)||
+     from!==plan.configId||from!==identity.configId||!/^[a-f0-9]{64}$/.test(to))throw new Error('当前实例或更新目录不匹配。');
+  const packageRoot=path.join(path.dirname(plan.runtimeRoot),folder);
+  const candidate=await validateDelivery(packageRoot);
+  if(!candidate.manifest.selective||candidate.manifest.applications.includes('planhub')||
+     workerSignature({...plan,manifest:candidate.manifest})!==workerSignature(plan))throw new Error('本次交付需要整体切换。');
+  const confirmed=await readOptionalJson(path.join(plan.runtimeRoot,'native-direct.json'));
+  if(confirmed?.configId!==from||confirmed.instanceId!==identity.instanceId||!confirmed.confirmedAt)throw new Error('上次成功回执与当前实例不一致。');
+  const merged=await resolvePreviewApplications(candidate,plan.runtimeRoot);
+  const next={...plan,...merged,packageRoot};
+  next.configId=previewConfigId(next);
+  if(next.configId!==to)throw new Error('预检后版本、配置或环境发生变化，未更新。');
+  for(const id of Object.keys(plan.releases)){
+    const old=plan.releaseSources[id];
+    if(!Object.hasOwn(candidate.releases,id)){
+      const retained=next.releaseSources[id];
+      if(retained?.sha256!==old.sha256||retained.directory!==old.directory)throw new Error(id+' 当前版本与回执不一致。');
+      continue;
+    }
+    // Verify the old payload as well, before committing to a recoverable switch.
+    const root=plan.releases[id].root,filename=path.join(root,'app-release.json');
+    await noPreviewLinks(filename);
+    if(await hashFile(filename)!==old.sha256)throw new Error(id+' 原版本清单有变，无法保证恢复。');
+    await readRelease(root,id);
+  }
+  const source=path.join(plan.runtimeRoot,'config.json');
+  await noPreviewLinks(source);
+  if((await hashFile(source)).toUpperCase()!==plan.config.preview.sourceConfigHash)throw new Error('试运行配置已变化，请重新预检。');
+  await readPortRecord(plan,identity);
+  return {current:plan,next};
+}
+function previewReceipt(plan,identity){
+  return {schemaVersion:1,mayBeRunning:true,packageDirectory:plan.packageRoot,versions:plan.versions,releaseSources:plan.releaseSources,
+    configId:identity.configId,instanceId:identity.instanceId,confirmedAt:new Date().toISOString()};
+}
+export async function runNativePreview(plan,{startService=spawnService,serviceTimeoutMs=90000,drainMs,settleMs}={}){
   if(await existing(plan))return null;
   const unlock=await claimRuntime(plan.runtimeRoot);
-  const children=[],staticServers=[];let server,stopping=false,allocation;
-  const cleanup=()=>{for(const child of children)stopService(child);for(const listener of staticServers){listener.close();listener.closeAllConnections?.();}};
+  const children=new Map(),staticServers=new Map();
+  let server,stopping=false,allocation,updates;
+  const cleanup=()=>{
+    for(const child of children.values())stopService(child);
+    for(const listener of staticServers.values()){listener.close();listener.closeAllConnections?.();}
+  };
   const releaseOwnership=async()=>{
     for(let attempt=0;attempt<100;attempt++){
-      if(children.every(child=>!child.pid||child.exitCode!==null||child.signalCode!==null||!pidIsAlive(child.pid))){
+      if([...children.values()].every(child=>!child.pid||child.exitCode!==null||child.signalCode!==null||!pidIsAlive(child.pid))){
         await clearPortRecord(plan,unlock.lease);await unlock();return;
       }
       await delay(100);
@@ -263,7 +328,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     // Let the authenticated inner response pass through the loopback bridge
     // before closing either side of the accepted control request.
     runtime.stop=()=>setTimeout(()=>{
-      if(stopping)return;
+      if(stopping||runtime.updating)return;
       stopping=true;
       // Stop accepting new requests. Let in-flight saves and downloads finish
       // before the 'close' handler stops the business services.
@@ -273,15 +338,34 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     allocation=await allocateBackendBindings(plan);
     const ports=Object.fromEntries(Object.entries(allocation.bindings).filter(([id])=>id!=='planhub').map(([id,binding])=>[id,binding.port]));
     const portFile=path.join(plan.runtimeRoot,'native-ports.json');await noPreviewLinks(portFile);
-    const portRecord={schemaVersion:1,pid:process.pid,instanceId:runtime.identity.instanceId,lease:unlock.lease,configId:plan.configId,ports,processes:{}};
+    const portRecord={schemaVersion:1,workerSignature:workerSignature(plan),pid:process.pid,instanceId:runtime.identity.instanceId,lease:unlock.lease,configId:plan.configId,ports,processes:{}};
     await saveRuntimeJson(portFile,portRecord);
-    for(const [id,binding] of Object.entries(allocation.bindings)){
-      if(id==='planhub')continue;
-      const release=plan.releases[id];
+    const assertRunning=id=>{
+      const binding=allocation.bindings[id],child=children.get(id);
+      if(binding.type==='service'&&(!child||child.exitCode!==null||child.signalCode!==null))throw new Error(id+' 子进程已退出。');
+      if(binding.type==='static'&&!staticServers.get(id)?.listening)throw new Error(id+' 静态服务已退出。');
+    };
+    const check=async id=>{
+      assertRunning(id);
+      const binding=allocation.bindings[id];
+      if(!await verifyNativeListener({pid:portRecord.processes[id]},binding.port))throw new Error(id+' 未监听预期端口。');
+      assertRunning(id);
+      await checkService(id,binding,plan.config);
+      assertRunning(id);
+    };
+    async function startBackend(id,release,reservation){
+      const binding=allocation.bindings[id];
+      binding.port=reservation.port;
+      ports[id]=binding.port;
       console.log('正在启动 '+id+'，本机端口 '+binding.port+'。');
       if(binding.type==='static'){
         const listener=createServer({root:plan.runtimeRoot,portalRoot:release.payload,applications:{}});
-        staticServers.push(listener);await allocation.reservations.get(id).release();await listen(listener,binding.port);portRecord.processes[id]=process.pid;continue;
+        staticServers.set(id,listener);
+        await reservation.release();
+        await listen(listener,binding.port);
+        portRecord.processes[id]=process.pid;
+        await saveRuntimeJson(portFile,portRecord);
+        return;
       }
       const spec=containerSpec(id,binding,plan.config,{runtime:plan.runtimeRoot,payload:release.payload,python:plan.python,pathApi:path,vehicleBinding:plan.bindings['vehicle-config']});
       spec.env.PLANHUB_PYTHON_APP_ROOT=release.payload;
@@ -297,23 +381,83 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
         await writeFile(gatewayFile,JSON.stringify(releaseSopGateway(spec,plan.config.publicOrigin)));
       }
       const logDirectory=path.join(plan.runtimeRoot,'logs',id);
-      await allocation.reservations.get(id).release();
-      const child=startService(plan.python,portablePythonArguments(spec.args,release),{cwd:release.payload,env:spec.env,logDirectory});children.push(child);
-      portRecord.processes[id]=child.pid;
+      await reservation.release();
+      if(stopping)throw new Error('门户正在停止。');
+      const child=startService(plan.python,portablePythonArguments(spec.args,release),{cwd:release.payload,env:spec.env,logDirectory});
+      children.set(id,child);
+      portRecord.processes[id]=child.pid??null;
       let failed=false;
       child.once('error',()=>{failed=true;});
-      child.once('exit',()=>{failed=true;if(server?.listening&&!stopping){console.error(id+' exited. Stopping this preview process set.');stop();}});
+      child.once('exit',()=>{
+        failed=true;
+        if(server?.listening&&!stopping&&children.get(id)===child){
+          if(updates){
+            updates.offline.add(id);
+            if(!updates.paused.has(id))console.error(id+' 子进程已退出，已暂停该入口，其他应用继续运行。');
+            return;
+          }
+          console.error(id+' exited. Stopping this preview process set.');stop();
+        }
+      });
       await saveRuntimeJson(portFile,portRecord);
       const started=Date.now();let ready=false;
-      while(!failed&&Date.now()-started<serviceTimeoutMs){
+      while(!failed&&!stopping&&Date.now()-started<serviceTimeoutMs){
         try{
           // Ownership is checked before health: SOP health includes a proxy key.
-          if(verifyNativeListener(child,binding.port)){await checkService(id,binding,plan.config);ready=true;break;}
+          if(await verifyNativeListener(child,binding.port)&&!failed){await checkService(id,binding,plan.config);ready=true;break;}
         }catch(error){if(error.code==='PREVIEW_PORT_OWNERSHIP')throw error;}
         await delay(250);
       }
       if(!ready||failed)throw new Error(id+' did not start. See '+logDirectory);
       console.log(id+' ready (loopback port '+binding.port+', PID '+child.pid+', '+(Date.now()-started)+' ms).');
+    }
+    for(const [id,reservation] of allocation.reservations)await startBackend(id,plan.releases[id],reservation);
+    async function replace(id,release){
+      const child=children.get(id),listener=staticServers.get(id);
+      if(child){
+        if(!await stopService(child,{nonBlocking:true}))throw new Error(id+' 旧服务尚未退出，未启动第二个进程。');
+        children.delete(id);
+      }
+      if(listener){
+        if(listener.listening)await new Promise(resolve=>{listener.close(resolve);listener.closeAllConnections?.();});
+        staticServers.delete(id);
+      }
+      portRecord.processes[id]=null;
+      await saveRuntimeJson(portFile,portRecord);
+      const reservation=await reserveBackendPort(plan.bindings[id].port);
+      try{await startBackend(id,release,reservation);}
+      finally{await reservation.release();}
+    }
+    if(plan.config.preview.mode==='direct'){
+      updates=previewUpdates({
+        prepare:request=>prepareLiveUpdate(plan,runtime.identity,request),
+        replace,check,stopping:()=>stopping,drainMs,settleMs,
+        async commit(next,switchSeconds){
+          next.manifest.applications.forEach(assertRunning);
+          const identity={...runtime.identity,configId:next.configId};
+          const receipt={...previewReceipt(next,identity),switchSeconds,updatedApplications:next.manifest.applications};
+          try{
+            portRecord.configId=next.configId;
+            await saveRuntimeJson(portFile,portRecord);
+            await registerPortal(plan.runtimeRoot,{...runtime,identity});
+            next.manifest.applications.forEach(assertRunning);
+            await saveRuntimeJson(path.join(plan.runtimeRoot,'native-direct.json'),receipt);
+          }catch(error){
+            portRecord.configId=plan.configId;
+            await registerPortal(plan.runtimeRoot,runtime);
+            throw error;
+          }
+          runtime.identity=identity;
+          plan=next;
+        }
+      });
+      runtime.identity.updateProtocol=1;
+      runtime.acceptRequest=(id,response)=>{
+        const child=children.get(id);
+        if(child&&(child.exitCode!==null||child.signalCode!==null))return false;
+        return updates.acceptRequest(id,response);
+      };
+      runtime.update=updates.update;
     }
     await saveRuntimeJson(portFile,portRecord);
     const portal=createContainerPortal(plan.releases.planhub.payload,allocation.bindings,plan.config,{root:plan.runtimeRoot,runtime});
@@ -322,7 +466,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     server.runtime=runtime;
     server.once('close',finalize);
     process.once('SIGINT',stop);process.once('SIGTERM',stop);
-    if(children.some(child=>child.exitCode!==null||child.signalCode!==null)||!await existing(plan,runtime.identity)){
+    if([...children.values()].some(child=>child.exitCode!==null||child.signalCode!==null)||!await existing(plan,runtime.identity)){
       throw new Error('A preview service exited during startup. See '+path.join(plan.runtimeRoot,'logs'));
     }
     return server;
@@ -388,7 +532,7 @@ function pidIsAlive(pid){
   try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}
 }
 function hasLiveChildren(record){
-  return Object.values(record?.processes??{}).some(pid=>pid!==record.pid&&pidIsAlive(pid));
+  return Object.values(record?.processes??{}).some(pid=>pid!==null&&pid!==record.pid&&pidIsAlive(pid));
 }
 
 // preview.ps1 holds deployment.lock throughout this operation. Keep the old
@@ -436,7 +580,20 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   }else{
     if(running){
       if(!previous)throw new Error('The current preview configuration is missing. The running preview was left in place.');
-      await readPortRecord({runtimeRoot},running);
+      const record=await readPortRecord({runtimeRoot},running);
+      if(plan.manifest.selective&&!plan.manifest.applications.includes('planhub')){
+        if(running.updateProtocol===1&&sameSettings&&record.workerSignature===workerSignature(plan)){
+          console.log('门户及未选应用继续运行，正在请求更新：'+plan.manifest.applications.join(', '));
+          await requestPortalUpdate(runtimeRoot,running,path.basename(packageRoot),plan.configId);
+          const current=await probePortal(PORT),confirmed=await readOptionalJson(receiptFile);
+          if(current?.instanceId!==running.instanceId||current.configId!==plan.configId||
+             confirmed?.instanceId!==current.instanceId||confirmed.configId!==plan.configId)throw new Error('未能确认切换后的门户身份和应用版本，请核对试运行回执。');
+          await readPortRecord(plan,current);
+          console.log('所选应用更新完成，耗时 '+confirmed.switchSeconds+' 秒。版本回执：'+receiptFile);
+          return {reused:false,port:PORT,instanceId:current.instanceId,updatedApplications:confirmed.updatedApplications};
+        }
+        console.log(running.updateProtocol===1?'运行环境、配置、账号或启动程序已变化，需要整体切换。':'当前后台尚不支持按应用重启，本次需要整体切换以启用新功能。');
+      }
       console.log('新发布包已通过预检，正在停止旧服务并切换版本…');
       switchedAt=Date.now();
       await stopNativePreview(runtimeRoot);
@@ -460,10 +617,11 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   console.log('正在核对门户运行身份及本次试运行版本。');
   const current=await probePortal(PORT);
   if(!current||current.configId!==plan.configId||current.workspaceId!==workspace)throw new Error('The new preview identity could not be confirmed.');
-  const receipt={schemaVersion:1,mayBeRunning:true,packageDirectory:packageRoot,versions:plan.versions,releaseSources:plan.releaseSources,configId:current.configId,instanceId:current.instanceId,confirmedAt:new Date().toISOString()};
+  const receipt=previewReceipt(plan,current);
   if(switchedAt)receipt.switchSeconds=Number(((Date.now()-switchedAt)/1000).toFixed(1));
   if(reused){
     if(previousReceipt?.instanceId===current.instanceId&&Number.isFinite(previousReceipt.switchSeconds))receipt.switchSeconds=previousReceipt.switchSeconds;
+    if(previousReceipt?.instanceId===current.instanceId&&previousReceipt.updatedApplications)receipt.updatedApplications=previousReceipt.updatedApplications;
   }
   await saveRuntimeJson(receiptFile,receipt);
   console.log((reused?'该版本已在运行，已核对服务：':'已启动并核对发布包：')+path.basename(packageRoot));

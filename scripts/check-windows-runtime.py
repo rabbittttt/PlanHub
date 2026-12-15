@@ -26,6 +26,21 @@ def check_distributions(requirements, lookup=metadata.distribution, python_versi
     return {name: distribution.version for name, distribution in sorted(selected.items())}
 
 
+def check_releases(files, lookup=metadata.distribution):
+    # Keep the combined dependency check. Only on failure, trace the same
+    # error back to an individual release, including indirect requirements.
+    try:
+        return check_distributions(requirements_from_files(files), lookup)
+    except RuntimeCompatibilityError as failure:
+        for file in files:
+            try:
+                check_distributions(requirements_from_files([file]), lookup)
+            except RuntimeCompatibilityError as detail:
+                if str(detail) == str(failure):
+                    raise RuntimeCompatibilityError(f"{failure} (required by {file})") from failure
+        raise
+
+
 def check_runtime(directory):
     summary = json.loads((directory / "runtime.json").read_text(encoding="utf-8-sig"))
     if sys.platform != "win32" or platform.machine().upper() not in {"AMD64", "X86_64"} or sys.maxsize <= 2**32 or platform.python_implementation() != "CPython" or sys.version_info < (3, 11):
@@ -43,7 +58,7 @@ def main():
     arguments = parser.parse_args()
     try:
         check_runtime(arguments.runtime)
-        distributions = check_distributions(requirements_from_files(arguments.requirements))
+        distributions = check_releases(arguments.requirements)
         print(json.dumps({"compatible": True, "pythonVersion": platform.python_version(), "distributions": distributions}))
         return 0
     except Exception as error:
