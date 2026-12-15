@@ -313,6 +313,7 @@ test('authenticated gateway forwards verified per-request identity; forged heade
   assert.equal((await request(url)).status,403);
   const headers={Host:'portal.internal','X-PlanHub-Key':config.proxySecret,'X-PlanHub-User':'DEPT\\alice','X-Config-User':'forged','X-SOP-User':'forged','X-Config-Proxy-Key':'forged'};
   assert.equal((await request(url+'/vehicle-config/healthz',headers)).status,200);
+  assert.equal(seen.headers['x-config-admin'],'0');
   assert.equal(seen.url,'/healthz');assert.equal(seen.headers['x-config-user'],'DEPT\\alice');assert.equal(seen.headers['x-config-proxy-key'],config.vehicleSecret);
   assert.equal(seen.headers['x-planhub-key'],undefined);assert.equal(seen.headers['x-sop-user'],undefined);
   await request(url+'/sop/api/health',headers);assert.equal(seen.url,'/sop/api/health');assert.equal(seen.headers['x-sop-user'],'b64:'+Buffer.from('DEPT\\alice').toString('base64'));assert.equal(seen.headers['x-sop-proxy-key'],config.sopSecret);
@@ -320,6 +321,27 @@ test('authenticated gateway forwards verified per-request identity; forged heade
   assert.equal((await request(url,{...headers,'X-PlanHub-Key':'bad'})).status,403);
   assert.equal((await request(url,{...headers,Host:'attacker.internal'})).status,403);
   await checkService('planhub',{port,healthPath:'/',type:'static'},config);
+});
+
+test('vehicle-config receives the same administrator decision as the portal after app authorization',async t=>{
+  const base=await temporary(t), id='vehicle-config';
+  await mkdir(path.join(base,'config'));
+  await json(path.join(base,'config/apps.json'),{groups:[{apps:[{id,enabled:true}]}]});
+  const seen=[];
+  const port=await listen(t,http.createServer((req,res)=>{
+    seen.push([req.headers['x-config-user'],req.headers['x-config-admin']]);
+    res.end('ok');
+  }));
+  const settings={...config,accessAdmins:['DEPT\\admin','DEPT\\unassigned'],
+    appAccess:[{accounts:['DEPT\\admin','DEPT\\member'],apps:[id]}]};
+  const server=createContainerPortal(base,{[id]:{port}},settings,{root:base});
+  const url='http://127.0.0.1:'+await listen(t,server)+'/vehicle-config/api/session';
+  for(const [actor,status] of [['DEPT\\ADMIN',200],['DEPT\\member',200],['DEPT\\unassigned',403]]){
+    const result=await request(url,{Host:'portal.internal','X-PlanHub-Key':config.proxySecret,
+      'X-PlanHub-User':actor,'X-Config-Admin':'1','X-Config-User':'DEPT\\admin'});
+    assert.equal(result.status,status);
+  }
+  assert.deepEqual(seen,[['DEPT\\ADMIN','1'],['DEPT\\member','0']]);
 });
 
 test('prepare.cmd initializes the current layout and preserves application data on rerun',{skip:process.platform!=='win32'},async t=>{

@@ -10,7 +10,7 @@ import net from 'node:net';
 import {parseArgs} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createServer,drainServer} from './dev-server.mjs';
-import {createAccessManager} from './access-admin.mjs';
+import {createAccessManager,vehicleHeaders} from './access-admin.mjs';
 import {resolveSopPython} from './sop-python.mjs';
 import {isAppEnabled,loadAppIntegrations,loadSharedDataRoot,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {startAppServices,serviceHealthy} from './app-services.mjs';
@@ -244,6 +244,12 @@ function developmentAccess(root,dataRoot,applications,sopEnabled) {
     accessAdmins:[actor],appAccess:apps.length?[{accounts:[actor],apps}]:[],
     proxySecret:crypto.randomBytes(32)
   },bindings,payload,path.join(dataRoot,'database'),{development:true});
+  const vehicle=applications['vehicle-config'];
+  if(vehicle?.start){
+    const secret=crypto.randomBytes(32).toString('hex');
+    vehicle.start.env={...vehicle.start.env,VEHICLE_CONFIG_PROXY_SECRET:secret};
+    vehicle.headersForRequest=vehicleHeaders(appAccess,secret);
+  }
   function resolveActor(request){
     const {remoteAddress,localPort}=request.socket;
     const suffix=localPort===80?'':':'+localPort;

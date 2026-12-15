@@ -6,6 +6,15 @@ import {compileAppAccess, isAccount} from './app-access.mjs';
 
 const MAX_BYTES = 1024 * 1024;
 
+// The proxy strips incoming X-Config-* headers before adding these trusted values.
+export function vehicleHeaders(access, secret) {
+  return ({portalActor}) => ({
+    'x-config-proxy-key':secret,
+    'x-config-user':portalActor,
+    'x-config-admin':access?.canManage(portalActor) ? '1' : '0'
+  });
+}
+
 // One portal owns the runtime. Replace the file first, then publish the new policy.
 async function persist(filename, members, actor) {
   await mkdir(path.dirname(filename), {recursive:true, mode:0o700});
@@ -135,6 +144,7 @@ export function createAccessManager(config, bindings, payload, database, {develo
 
   return {
     allows:(actor,id) => policy.allows(actor,id),
+    canManage:actor => policy.canManage(actor),
     registry:(actor,raw) => policy.registry(actor,raw),
     manage
   };

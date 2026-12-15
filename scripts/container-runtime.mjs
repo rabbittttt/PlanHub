@@ -1,7 +1,7 @@
 // Container adapter for unchanged, independently validated application releases.
 import path from 'node:path';
 import {compileAppAccess,isAccount} from './app-access.mjs';
-import {createAccessManager} from './access-admin.mjs';
+import {createAccessManager,vehicleHeaders} from './access-admin.mjs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
@@ -107,13 +107,13 @@ export function loadPortalAccess(payload,bindings,config,root){
 }
 export function createContainerPortal(payload,bindings,config,{root='/runtime',runtime}={}){
   const applications={};
+  const appAccess=loadPortalAccess(payload,bindings,config,root);
   for(const [id,binding] of Object.entries(bindings)){
     if(['planhub','sop'].includes(id))continue;
     applications[id]={type:'proxy',get target(){return `http://127.0.0.1:${binding.port}`;},stripPrefix:binding.stripPrefix!==false,rootRoutes:[]};
-    if(id==='vehicle-config')applications[id].headersForRequest=req=>({'x-config-proxy-key':config.vehicleSecret,'x-config-user':req.portalActor});
+    if(id==='vehicle-config')applications[id].headersForRequest=vehicleHeaders(appAccess,config.vehicleSecret);
   }
   const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
-  const appAccess=loadPortalAccess(payload,bindings,config,root);
   return createServer({
     root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,
     resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
