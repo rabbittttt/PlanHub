@@ -289,6 +289,13 @@ def copy_distributions(distributions, output: Path, copied: dict[str, Path]) -> 
                     raise RuntimePackageError(f"Installed dependency stores data outside site-packages: {name}: {relative}") from error
                 if installed_relative.parts[0].casefold() == "scripts":
                     continue
+                # greenlet installs a C header for compiling other extensions.
+                # Keep its Python package and compiled module in site-packages.
+                if name == "greenlet" and installed_relative.as_posix().casefold() in {
+                    f"include/site/python{sysconfig.get_python_version()}/greenlet/greenlet.h",
+                    "include/greenlet/greenlet.h",
+                }:
+                    continue
                 # Preserve wheel-owned auxiliary data using the same prefix-
                 # relative layout (e.g. Plotly/PyDeck Jupyter resources).
                 if installed_relative.parts[0].casefold() not in {"share", "etc"}:

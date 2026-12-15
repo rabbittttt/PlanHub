@@ -106,6 +106,33 @@ class PortableRuntimeTest(unittest.TestCase):
             self.assertEqual((packaged / "vcomp140.dll").read_bytes(), b"wheel DLL fixture")
             self.assertEqual({file.name for file in packaged.iterdir()}, {"vcomp140.dll"})
 
+    def test_greenlet_skips_only_its_external_build_header(self):
+        with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
+            prefix = Path(directory) / "venv"
+            source = prefix / "Lib" / "site-packages"
+            output = Path(directory) / "output"
+            header = "../../include/site/python3.13/greenlet/greenlet.h"
+            files = [header, "../../Include/greenlet/greenlet.h", "greenlet/greenlet.h",
+                     "greenlet/__init__.py", "greenlet/_greenlet.cp313-win_amd64.pyd"]
+            for name in files:
+                file = source / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(name, encoding="utf-8")
+            with patch.object(runtime.sys, "prefix", str(prefix)), \
+                    patch.object(runtime.sysconfig, "get_python_version", return_value="3.13"):
+                dist = Distribution(source, "greenlet", files=files)
+                self.assertEqual(runtime.copy_distributions({"greenlet": dist}, output, {}), {"greenlet"})
+                self.assertFalse((output / "include").exists())
+                for name in files[2:]:
+                    self.assertEqual((output / "Lib/site-packages" / name).read_text(encoding="utf-8"), name)
+                for owner, record in [
+                    ("other", header), ("greenlet", header + ".dll"),
+                    ("greenlet", header.replace("3.13", "3.12")),
+                    ("greenlet", header.replace("../../", "../../../")),
+                ]:
+                    with self.subTest(owner=owner, record=record), self.assertRaises(runtime.RuntimePackageError):
+                        runtime.copy_distributions({owner: Distribution(source, owner, files=[record])}, output, {})
+
     def test_sklearn_recovers_only_wheel_loader_dlls_missing_from_record(self):
         with tempfile.TemporaryDirectory(prefix="planhub-runtime-test-") as directory:
             root = Path(directory)
