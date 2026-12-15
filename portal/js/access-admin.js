@@ -5,13 +5,19 @@ export function createAccessAdmin({ onSaved, onDenied }) {
   const dialog = get('admin'), editor = get('editor'), search = get('search');
   const list = get('members'), apps = get('apps'), all = get('all');
   const remove = get('remove'), save = get('save'), reload = get('reload'), error = get('error');
+  const role = get('role');
   const members = new Map();
-  let revision, selected, request;
+  let revision, selected, request, protectedAdmin;
+  const originalAdmins = new Set();
 
   function reset() {
     request?.abort();
     request = revision = selected = null;
     members.clear();
+    originalAdmins.clear();
+    protectedAdmin = null;
+    role.checked = false;
+    role.removeAttribute('title');
     list.replaceChildren();
     apps.replaceChildren();
     search.value = get('account').textContent = get('count').textContent = error.textContent = '';
@@ -38,6 +44,11 @@ export function createAccessAdmin({ onSaved, onDenied }) {
     all.indeterminate = count > 0 && count < total;
     all.disabled = !total;
     remove.disabled = selected.admin && !count;
+    role.checked = selected.admin;
+    const locked = selected.account.toLowerCase() === protectedAdmin;
+    const last = selected.admin && !Array.from(members.values()).some(m => m !== selected && m.admin);
+    role.disabled = locked || last;
+    role.title = locked ? '本机调试管理员' : last ? '至少保留一名管理员' : '';
   }
 
   function select(member) {
@@ -56,11 +67,10 @@ export function createAccessAdmin({ onSaved, onDenied }) {
     button.textContent = account;
     button.setAttribute('aria-label', account);
     button.setAttribute('aria-pressed', 'false');
-    if (admin) {
-      const badge = document.createElement('small');
-      badge.textContent = '管理员';
-      button.append(badge);
-    }
+    const badge = document.createElement('small');
+    badge.textContent = '管理员';
+    badge.hidden = !admin;
+    button.append(badge);
     button.addEventListener('click', () => select(member));
     list.append(button);
     return member;
@@ -68,8 +78,9 @@ export function createAccessAdmin({ onSaved, onDenied }) {
 
   function render(data) {
     revision = data.revision;
-    const admins = new Set(data.admins.map(name => name.toLowerCase()));
-    for (const {account, apps} of data.members) add(account, apps, admins.has(account.toLowerCase()));
+    protectedAdmin = data.protectedAdmin?.toLowerCase();
+    for (const name of data.admins) originalAdmins.add(name.toLowerCase());
+    for (const {account, apps} of data.members) add(account, apps, originalAdmins.has(account.toLowerCase()));
     for (const name of data.admins) if (!members.has(name.toLowerCase())) add(name, [], true);
     for (const app of data.apps) {
       const label = document.createElement('label'), box = document.createElement('input');
@@ -108,6 +119,12 @@ export function createAccessAdmin({ onSaved, onDenied }) {
     search.value = '';
     filter();
     selected.button.focus();
+  });
+  role.addEventListener('change', () => {
+    if (reload.hidden) error.textContent = '';
+    selected.admin = role.checked;
+    selected.button.querySelector('small').hidden = !selected.admin;
+    updateCount();
   });
   all.addEventListener('change', () => {
     for (const box of apps.querySelectorAll('input')) box.checked = all.checked;
@@ -174,19 +191,22 @@ export function createAccessAdmin({ onSaved, onDenied }) {
   }
 
   save.addEventListener('click', () => {
-    const grants = [];
+    const grants = [], admins = [];
     for (const member of members.values()) {
+      if (member.admin) admins.push(member.account);
       if (member.apps.size) grants.push({account: member.account, apps: [...member.apps]});
-      else if (!member.admin) {
+      else if (!member.admin && !originalAdmins.has(member.account.toLowerCase())) {
         search.value = '';
         filter();
         select(member);
         member.button.focus();
-        error.textContent = '请选择至少一个应用，或撤销该账号的权限';
+        error.textContent = '请设置管理员或选择至少一个应用';
         return;
       }
     }
-    void send({revision, members: grants});
+    const changed = admins.length !== originalAdmins.size ||
+      admins.some(name => !originalAdmins.has(name.toLowerCase()));
+    void send({revision, members: grants, ...(changed && {admins})});
   });
 
   function open() {

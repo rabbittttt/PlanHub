@@ -154,7 +154,44 @@ test('saving replaces grants immediately and survives restart without changing d
   assert.equal((await request(other,'/sop/')).status,403);
 });
 
-test('invalid requests cannot change grants, promote an account or remove the administrator',async t=>{
+test('web administrators grant and revoke roles independently of apps, including after restart',async t=>{
+  const {request,read,restart,file}=await fixture(t);
+  const first=await read();
+  // An older client only knows application permissions.
+  assert.equal((await request(owner,endpoint,{revision:first.revision,members:first.members})).status,200);
+  const legacy=JSON.parse(await readFile(file,'utf8'));
+  assert.equal(legacy.schemaVersion,1);
+  await restart();
+  const current=await read();
+  const update={revision:current.revision,members:current.members,admins:[owner,member,'role-only']};
+  assert.equal((await request(member,endpoint,update)).status,403);
+  assert.equal((await request(owner,endpoint,update)).status,200);
+  assert.equal((await request(owner,endpoint,update)).status,409);
+  assert.equal((await read(member,menu)).platform.canManageAccess,true);
+  assert.deepEqual((await read('role-only',menu)).groups,[]);
+  assert.deepEqual((await read('role-only')).admins,update.admins);
+  const {revision,members}=await read(member);
+  assert.deepEqual(members,first.members);
+  assert.equal((await request(member,endpoint,{revision,members,admins:[member]})).status,200);
+  assert.equal((await request(owner)).status,403);
+  assert.equal((await request('role-only')).status,403);
+  assert.equal((await read(owner,menu)).platform.canManageAccess,false);
+  assert.equal((await request(member,endpoint,{revision:(await read(member)).revision,members})).status,200);
+  await restart();
+  assert.equal((await request(owner)).status,403);
+  assert.deepEqual((await read(member)).admins,[member]);
+  const record=JSON.parse(await readFile(file,'utf8'));
+  assert.equal(record.updatedBy,member);
+  assert.deepEqual(record.admins,[member]);
+  assert.equal(record.schemaVersion,2);
+  const removed=await request(member,endpoint,{revision:(await read(member)).revision,members,admins:[owner]});
+  assert.deepEqual(JSON.parse(removed.text),{saved:true});
+  assert.equal((await request(member)).status,403);
+  assert.equal((await request(member,'/reports/')).status,200);
+  assert.deepEqual((await read()).admins,[owner]);
+});
+
+test('invalid requests cannot change grants or the administrator list',async t=>{
   const {request,read}=await fixture(t);
   const original=await read(),revision=original.revision;
   const valid={revision,members:[row(other,'sop')]};
@@ -163,7 +200,8 @@ test('invalid requests cannot change grants, promote an account or remove the ad
   }
   assert.ok([400,415].includes((await request(owner,endpoint,valid,{'Content-Type':'text/plain'})).status));
   for(const body of [
-    {...valid,admins:[]},{...valid,accessAdmins:[other]},{revision,members:null},
+    ...[[],null,owner,[owner,owner.toUpperCase()],[owner,'*'],[' bad'],[1]].map(admins=>({...valid,admins})),
+    {...valid,accessAdmins:[other]},{revision,members:null},
     {revision,members:[{...row(other,'sop'),admin:true}]},
     {revision,members:[row(other,'sop'),row(other.toUpperCase(),'reports')]},
     ...[row(other),row('*','sop'),row(other,'unknown'),row(other,'planhub')].map(item=>({revision,members:[item]}))
@@ -188,7 +226,7 @@ test('two saves from one revision cannot silently overwrite each other',async t=
 test('a failed replacement retains the current authorizations and revision',async t=>{
   const {request,read,file}=await fixture(t);
   const original=await read();
-  const change={revision:original.revision,members:[row(other,'sop')]};
+  const change={revision:original.revision,members:[row(other,'sop')],admins:[other]};
   // A directory at the destination makes rename fail even with elevated file permissions.
   await mkdir(file,{recursive:true});
   const failed=await request(owner,endpoint,change);
@@ -207,6 +245,9 @@ test('an unreadable policy cannot revert to legacy unrestricted access',async t=
   assert.equal((await request(member,'/reports/')).status,200);
   await mkdir(path.dirname(file),{recursive:true});
   for(const malformed of ['{','{}','{"schemaVersion":1,"members":null}',
+    JSON.stringify({schemaVersion:2,members:[],admins:[]}),
+    JSON.stringify({schemaVersion:2,members:[],admins:['*']}),
+    JSON.stringify({schemaVersion:2,members:[]}),
     JSON.stringify({schemaVersion:1,members:[row('*','sop')]})]){
     await writeFile(file,malformed);
     await assert.rejects(restart);

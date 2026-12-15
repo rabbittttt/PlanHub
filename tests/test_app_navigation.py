@@ -189,6 +189,62 @@ class AppNavigationTests(unittest.TestCase):
         self.assertTrue(dialog.is_hidden())
         self.assertEqual(page.locator('#access-members button').count(), 0)
 
+    def test_admin_role_is_independent_of_app_selection(self):
+        page = self.page
+        self.config['platform'].update(accessScope='admin', canManageAccess=True)
+        self.config['groups'].clear()
+        state = dict(revision='initial', admins=['owner'], members=[{'account':'owner','apps':['alpha']}],
+                     apps=[dict(id='alpha', name='Alpha'), dict(id='beta', name='Beta')])
+        writes = []
+
+        def access(route):
+            if route.request.method == 'PUT':
+                data = route.request.post_data_json
+                writes.append(data)
+                state.update(data)
+                state['revision'] += 'x'
+            route.fulfill(json=state)
+
+        page.route('**/api/planhub/access', access)
+        page.reload()
+        manage = page.locator('#access-manage')
+        dialog = page.get_by_role('dialog', name='权限管理')
+        role = dialog.get_by_role('checkbox', name='工作台管理员')
+        search = dialog.get_by_role('searchbox')
+        for width in (1440, 390):
+            page.set_viewport_size(dict(width=width,height=844))
+            manage.click()
+            role.wait_for()
+            self.assertTrue(role.is_checked() and role.is_disabled())
+            search.fill('reviewer')
+            search.press('Enter')
+            dialog.get_by_label('全选').check()
+            self.assertFalse(role.is_checked())
+            dialog.get_by_label('全选').uncheck()
+            role.focus()
+            page.keyboard.press('Space')
+            self.assertTrue(role.is_checked())
+            self.assertEqual(page.locator('#access-apps input:checked').count(), 0)
+            self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            self.assertTrue(dialog.get_by_role('button', name='reviewer').locator('small').is_visible())
+            page.locator('#access-save').click()
+            dialog.wait_for(state='hidden')
+            self.assertEqual(set(writes[-1]['admins']), {'owner','reviewer'})
+            self.assertEqual(writes[-1]['members'], [{'account':'owner','apps':['alpha']}])
+            manage.click()
+            dialog.get_by_role('button', name='reviewer').click()
+            self.assertTrue(role.is_checked())
+            role.uncheck()
+            page.locator('#access-cancel').click()
+            manage.click()
+            dialog.get_by_role('button', name='reviewer').click()
+            self.assertTrue(role.is_checked())
+            role.uncheck()
+            page.locator('#access-save').click()
+            dialog.wait_for(state='hidden')
+            self.assertEqual(writes[-1]['admins'], ['owner'])
+            self.assertEqual(len(writes) % 2, 0)
+
     def test_home_lists_enabled_apps_and_opens_ready_apps_from_the_keyboard(self):
         apps = self.config['groups'][0]['apps']
         apps.extend([

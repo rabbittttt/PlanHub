@@ -52,9 +52,9 @@ try {
         $accessFile=Private-Path ($databaseDirectory+'/planhub/access.json')
         $hasAdmins=$null -ne $config.PSObject.Properties['accessAdmins'] -and $config.accessAdmins -is [array] -and $config.accessAdmins.Count -gt 0
         if($hasAdmins){
-            Write-Host '管理员可从工作台左下角的权限管理分配应用。'
+            Write-Host '管理员可从工作台左下角的权限管理设置管理员和应用权限。'
         }elseif(Test-Path -LiteralPath $accessFile -PathType Leaf){
-            Write-Warning ('将使用已保存的应用授权。要启用前台管理，请在此文件中设置 accessAdmins：'+$configFile)
+            Write-Host ('将使用已保存的权限名单。如果名单中没有管理员，请在以下文件中设置初始 accessAdmins：'+$configFile)
         }elseif($null -eq $config.PSObject.Properties['appAccess']){
             Write-Warning ('旧配置向网关放行的所有账号开放全部应用。请按 README.md 设置 accessAdmins：'+$configFile)
         }elseif($config.appAccess -is [array] -and $config.appAccess.Count -eq 0){

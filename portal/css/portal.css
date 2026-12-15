@@ -263,7 +263,7 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
 #access-manage:not(:hover){background:transparent}
 #access-manage:not([hidden]) + .nav-toggle{margin-top:0}
 .nav-open #access-manage{width:calc(100% - 16px)}
-#access-admin{width:min(772px,100% - 24px);height:min(466px,100dvh - 24px);max-width:none;max-height:none;border:0;border-radius:var(--radius);padding:0;box-shadow:0 18px 60px #0b0d1726;background:var(--surface);color:var(--ink)}
+#access-admin{width:min(772px,100% - 24px);height:min(520px,100dvh - 24px);max-width:none;max-height:none;border:0;border-radius:var(--radius);padding:0;box-shadow:0 18px 60px #0b0d1726;background:var(--surface);color:var(--ink)}
 #access-admin[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto}
 #access-admin::backdrop{background:#17223c52}
 #access-admin :is(button,input):focus-visible{outline:2px solid var(--ring);outline-offset:2px}
@@ -296,7 +296,10 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
 #access-members button[aria-pressed=true]{color:var(--accent-hover);background:var(--accent-soft);font-weight:600}
 #access-members small{margin-left:auto;flex:none;font-size:var(--type-note);font-weight:500;color:var(--muted)}
 .access-permissions{padding:16px 20px 20px;overflow:auto}
-.access-permissions .access-bar + .access-bar{margin:8px 0;color:var(--muted);font-size:13px}
+.access-role{margin-top:6px;border-bottom:1px solid var(--line);font-weight:600}
+.access-permissions .access-role{padding:8px 0 12px;min-height:44px}
+.access-permissions .access-role:has(:disabled),.access-role input:disabled{cursor:default;color:var(--muted)}
+.access-app-count{margin:8px 0;color:var(--muted);font-size:13px}
 #access-count{font-variant-numeric:tabular-nums}
 #access-apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .access-permissions label{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:var(--control-height);padding:0 8px}
@@ -312,6 +315,6 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
   #access-search{font-size:16px}
   #access-members{max-height:96px}
   .access-permissions{padding:8px 12px 12px}
-  .access-permissions .access-bar + .access-bar{margin:0 0 4px}
+  .access-app-count{margin:0 0 4px}
   #access-apps label{padding-inline:8px}
 }

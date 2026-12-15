@@ -148,6 +148,13 @@ test('local-debug can edit development grants, lose and recover app access witho
   assert.deepEqual(await registry(),['external']);
   assert.equal((await fetch(origin+'/external/')).status,200);
   const initial=await list();
+  assert.equal(initial.protectedAdmin,'local-debug');
+  const replaceAdmins=admins=>fetch(endpoint,{
+    method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({revision:initial.revision,members:initial.members,admins})
+  });
+  assert.equal((await replaceAdmins(['another'])).status,400);
+  assert.equal((await list()).revision,initial.revision);
   const debug={account:'local-debug',apps:['external']};
   const other={account:'DEPT\\member',apps:['external']};
   assert.deepEqual(initial.members,[debug]);

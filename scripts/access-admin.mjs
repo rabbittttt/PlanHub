@@ -16,14 +16,14 @@ export function vehicleHeaders(access, secret) {
 }
 
 // One portal owns the runtime. Replace the file first, then publish the new policy.
-async function persist(filename, members, actor) {
+async function persist(filename, members, actor, admins) {
   await mkdir(path.dirname(filename), {recursive:true, mode:0o700});
   const temp = filename + '.' + randomUUID() + '.tmp';
   const file = await open(temp, 'wx', 0o600);
   try {
     try {
       await file.writeFile(JSON.stringify({
-        schemaVersion:1, updatedBy:actor, updatedAt:new Date().toISOString(), members
+        schemaVersion:admins ? 2 : 1, updatedBy:actor, updatedAt:new Date().toISOString(), members, admins
       }) + '\n');
       await file.sync();
     } finally { await file.close(); }
@@ -48,6 +48,11 @@ function rulesFromMembers(members, allowedIds) {
   });
 }
 
+function validAdmins(accounts) {
+  return Array.isArray(accounts) && accounts.length > 0 && accounts.every(isAccount) &&
+    new Set(accounts.map(name => name.toLowerCase())).size === accounts.length;
+}
+
 function readSaved(filename) {
   let text;
   try { text = readFileSync(filename, 'utf8'); }
@@ -56,10 +61,12 @@ function readSaved(filename) {
     throw error;
   }
   const saved = JSON.parse(text);
-  if (saved?.schemaVersion !== 1 || !Array.isArray(saved.members)) {
+  if (!Array.isArray(saved?.members) ||
+      !(saved.schemaVersion === 1 && !Object.hasOwn(saved,'admins') ||
+        saved.schemaVersion === 2 && validAdmins(saved.admins))) {
     throw new Error('Invalid PlanHub permissions file: ' + filename);
   }
-  return saved.members;
+  return saved;
 }
 
 async function readUpdate(request) {
@@ -84,14 +91,21 @@ export function createAccessManager(config, bindings, payload, database, {develo
     .filter(app => app.enabled && app.id !== 'planhub' && Object.hasOwn(bindings, app.id))
     .map(({id,name}) => ({id,name}));
   const allowedIds = new Set(apps.map(app => app.id));
-  const compile = members => compileAppAccess({...config, appAccess:rulesFromMembers(members, allowedIds)}, bindings);
+  // Existing installations keep their bootstrap list until the first role edit.
+  // Never union removed administrators back into the policy on restart.
+  let savedAdmins = saved?.admins;
+  const bootstrap = [...new Map((config.accessAdmins ?? []).map(name => [name.toLowerCase(),name])).values()];
+  const compile = (members, admins) => compileAppAccess({
+    ...config, accessAdmins:admins ?? bootstrap, appAccess:rulesFromMembers(members, allowedIds)
+  }, bindings);
   // Validate stored rows before filtering retired applications. Only new edits
   // require every application to be in this particular release.
-  const initial = compileAppAccess(saved === null ? config : {...config, appAccess:rulesFromMembers(saved)});
+  const initial = compileAppAccess(saved === null ? config : {...config, accessAdmins:savedAdmins ?? bootstrap, appAccess:rulesFromMembers(saved.members)});
   const active = initial.members().map(({account, apps}) => ({
     account, apps:apps.filter(id => allowedIds.has(id))
   })).filter(member => member.apps.length);
-  let policy = compile(active);
+  let policy = compile(active, savedAdmins);
+  if (development && !policy.canManage('local-debug')) throw new Error('开发权限文件缺少本机管理员');
   let revision = randomUUID();
   let saving = false;
 
@@ -103,7 +117,8 @@ export function createAccessManager(config, bindings, payload, database, {develo
         'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'});
       response.end(JSON.stringify(data));
     };
-    const listing = () => send(200, {revision, apps, admins:config.accessAdmins, members:policy.members()});
+    const listing = () => send(200, {revision, apps, admins:savedAdmins ?? bootstrap, members:policy.members(),
+      ...(development && {protectedAdmin:actor})});
     if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
     // The development listener validates both the loopback peer and Host before routing.
     const origin = development ? 'http://' + request.headers.host.toLowerCase() : config.publicOrigin;
@@ -118,13 +133,20 @@ export function createAccessManager(config, bindings, payload, database, {develo
       return send(415, {error:'请使用 JSON 格式提交'});
     }
     if (Number(request.headers['content-length']) > MAX_BYTES) return send(413, {error:'名单过大'});
-    let update, next;
+    let update, next, nextAdmins;
     try {
       update = await readUpdate(request);
-      if (!update || typeof update.revision !== 'string' || Object.keys(update).length !== 2) {
+      if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
+      if (!update || typeof update.revision !== 'string' ||
+          Object.keys(update).some(key => !['revision','members','admins'].includes(key))) {
         return send(400, {error:'提交的权限清单格式有误'});
       }
-      next = compile(update.members);
+      nextAdmins = Object.hasOwn(update,'admins') ? update.admins : savedAdmins;
+      if (nextAdmins !== undefined && !validAdmins(nextAdmins)) {
+        return send(400, {error:'至少保留一名管理员，账号格式须有效且不能重复'});
+      }
+      next = compile(update.members, nextAdmins);
+      if (development && !next.canManage(actor)) return send(400, {error:'不能移除本机调试管理员'});
     } catch {
       return send(400, {error:'请检查账号格式、重复账号和所选应用'});
     }
@@ -133,13 +155,14 @@ export function createAccessManager(config, bindings, payload, database, {develo
     }
     saving = true;
     try {
-      await persist(filename, next.members(), actor);
+      await persist(filename, next.members(), actor, nextAdmins);
+      savedAdmins = nextAdmins;
       policy = next;
       revision = randomUUID();
     } catch {
       return send(500, {error:'保存失败，请检查工作台授权目录的写入权限'});
     } finally { saving = false; }
-    return listing();
+    return policy.canManage(actor) ? listing() : send(200, {saved:true});
   }
 
   return {
