@@ -29,7 +29,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\Publish-App.ps1
    | `1` | 门户、全部已启用的应用 | 更新整套程序、增删应用或更改端口和启动参数，复用 B 的环境 |
    | `2` | 所选应用的程序和通用启动工具 | B 已有可用版本，只更新一个或几个应用 |
 
-2. 等窗口显示“打包完成”，资源管理器会选中 `release/planhub-时间戳/`。在 B 新建或打开 `planhub/` 文件夹，把**选中的整个版本文件夹**复制进去。首次交付继续第三步，后续按[以后更新](#以后更新)操作。
+2. 等窗口显示“打包完成”。首次选 `0` 后，资源管理器会选中 `release/planhub-时间戳/`。在 B 新建或打开 `planhub/` 文件夹，把**选中的整个版本文件夹**复制进去，继续第三步。选 `1` 或 `2` 时，先按[以后更新](#以后更新)核对窗口里的试运行建议。
 
 **查看 A 的打包日志。** 每次双击 `发布应用.bat` 都会在源码目录的 `logs/publish/` 新建一份带时间戳的日志。失败时打开最新的 `*-publish-*.log`，从第一处具体错误开始看。窗口会显示实际日志路径。源码目录无法写入时，日志保存在 `%TEMP%\planhub-publish-logs\`。
 
@@ -143,9 +143,18 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
 1. 更新要发布的应用源码，双击 **`发布应用.bat`**。只更新部分应用时，输入 **`2`**，按回车。
 2. 对照窗口中的名称和编号，输入一个编号或多个编号，再按回车。例如列表显示 `2. 订单分析`、`3. SOP管理` 时，输入 `2,3` 就只更新这两个应用。中文逗号和空格也可以。门户可以单独选，未改门户时无需选择。编号以当次列表为准。
-3. 等窗口显示“打包完成”。只复制新生成的整个 `planhub-时间戳/` 文件夹到 B，和原有版本、`planhub-runtime/` 并排放好。保留原目录和数据。
+3. 打包完成后，查看窗口或发布日志里的 **Windows 试运行建议**。A 会列出参考包名。确认 B 保留了对应的 `0` 包，选 `2` 时还要确认 B 沿用了列出的整套程序的启动配置。
 
-如果增删了应用、更改了启动配置或要更新整套程序，第一项改选 **`1`**，跳过编号选择。Windows 运行环境也要更新时选 **`0`**。
+   | 提示 | 复制前怎么做 |
+   |---|---|
+   | 可沿用当前打包方式 | 使用刚生成的版本文件夹。 |
+   | 选 `1` | 应用清单或启动配置变化。重新选 `1` 打包，再看整套程序的依赖检查结果。 |
+   | 选 `0` | 参考环境缺少依赖或版本不符。按下方[补齐依赖](#补齐依赖)操作。 |
+   | 无法判断、核对失败或 B 使用其他版本 | 首次交付选 `0`。已有版本可按下节在 B 更新，`preview.cmd` 预检通过后会直接切换服务。 |
+
+4. 把确定要用的整个 `planhub-时间戳/` 文件夹复制到 B，和原有版本、`planhub-runtime/` 并排放好。保留原目录和数据。
+
+A 自动把最近的 `0` 包环境和最近的 `0` 或 `1` 包启动配置记在 `config.local/publish-reference.json`，不用复制到 B。首次没有记录时会查找 A 的 `release/`。选 `2` 只查本次所选应用的依赖。建议仅供 Windows 试运行参考，工具不会自动重打或安装依赖。Docker 由部署同事按后文操作。
 
 ### B 正在本机试运行时更新程序
 
@@ -162,9 +171,9 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
 成功后在 `planhub-runtime/native-direct.json` 查看各应用的 `versions` 和切换耗时 `switchSeconds`。只重启部分应用时，`updatedApplications` 列出本次更新项。`releaseSources` 列出的版本目录仍在使用，**请保留这些目录及提供环境的 `0` 包**。需要整理旧包时，可先成功切换到 `1` 整包。
 
-### B 提示 Python is missing dependency
+### 补齐依赖
 
-1. 在日志中查看缺少的依赖和 `required by` 后面的应用路径。例如 `releases/forecast/payload/requirements.txt` 指向销量预测。回到 A，在工作台源码目录用 `config.local/publish.json` 的 `runtimePython` 安装该应用依赖。以销量预测缺少 `playwright`、使用默认解释器为例，在 PowerShell 执行下面的命令。
+1. 在 A 的发布日志看应用 ID 和依赖名，或在 B 的 `preview` 日志看 `Python is missing dependency` 和 `required by` 后的应用路径。例如 `forecast` 对应销量预测。在 A 的工作台源码目录用 `config.local/publish.json` 的 `runtimePython` 安装该应用依赖。以销量预测缺少 `playwright`、使用默认解释器为例，在 PowerShell 执行下面的命令。
 
    ```powershell
    ..\.venv\Scripts\python.exe -m pip install -r ..\销量预测\requirements.txt

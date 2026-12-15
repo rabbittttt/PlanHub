@@ -150,10 +150,19 @@ function Publish-Delivery {
     } catch {
         Write-Warning ("交付包已生成，本次暂存目录未完全清理："+$batchPath+"。"+$_.Exception.Message)
     }
-    Write-Host "`n打包完成。只需把下面这一个文件夹完整复制到电脑 B："
+    Write-Host "`n打包完成。版本文件夹："
     Write-Host $bundleDestination
-    if($selective){Write-Host 'B 上保留原版本及完整包。试运行请双击新包 preview.cmd，沿用上次成功试运行的其他应用。Docker 更新交给部署同事。'}
-    elseif($WithoutRuntime){Write-Host 'B 上保留同层旧完整包以复用运行环境；运行新包 preview.cmd。若依赖不兼容，请重新选择 0 打包。'}else{Write-Host 'B 无需安装 Python、Node.js 或 Docker：按 README.md 准备数据后运行 preview.cmd。Docker 部署交给同事。'}
+    Write-Host 'Windows 试运行建议（仅根据 A 的打包记录，B 以 preview.cmd 预检为准）'
+    try {
+        $advice=Join-Path $root 'scripts/publish-advice.py'
+        $reference=Join-Path $root 'config.local/publish-reference.json'
+        if(-not (Test-Path -LiteralPath $runtimePython -PathType Leaf)){throw "找不到 $runtimePython"}
+        & $runtimePython -I -B -X utf8 $advice $bundleDestination $reference | Out-Host
+        if($LASTEXITCODE -ne 0){throw "Python exitCode=$LASTEXITCODE"}
+    } catch {
+        Write-Host ('无法核对试运行环境，请检查 A 的 runtimePython。'+$_.Exception.Message)
+    }
+    if(-not $WithoutRuntime){Write-Host '把本次版本文件夹完整复制到 B，按 README.md 准备数据后运行 preview.cmd。'}
     if($NonInteractive){return [pscustomobject]@{deliveryPath=$bundleDestination}}
     Open-PublishDeliveryFolder -Path $bundleDestination
 }

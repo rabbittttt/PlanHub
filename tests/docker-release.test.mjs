@@ -373,12 +373,28 @@ test('publish batch menu 2 builds only the selected fixtures through the real de
   const applications={};
   for(const id of ['leads','boutique'])applications[id]={kind:'release',releasePath:await dashboardRelease(base,id,id+' fixture')};
   await mkdir(path.join(workspace,'config.local'));
-  await json(path.join(workspace,'config.local/publish.json'),{applications});
+  const python=spawnSync('python',['-I','-B','-X','utf8','-c','import json,platform,sys;print(json.dumps([sys.executable,platform.python_version()]))'],{encoding:'utf8',windowsHide:true});
+  assert.equal(python.status,0,python.error?.message||python.stderr);
+  const [runtimePython,version]=JSON.parse(python.stdout);
+  await json(path.join(workspace,'config.local/publish.json'),{applications,runtimePython});
+  const reference='planhub-20261212-103232-831';
+  await json(path.join(workspace,'config.local/publish-reference.json'),{
+    schemaVersion:1,program:{folder:reference,contract:'old'},
+    runtime:{folder:reference,python:version,versions:{},packages:{}},
+  });
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'));
   const result=spawnSync('cmd.exe',['/d','/c','发布应用.bat'],{
     cwd:workspace,env,encoding:'utf8',input:'2\r\n3,2,3\r\nx\r\n',windowsHide:true,timeout:60000,
   });
   assert.equal(result.status,0,result.error?.message||result.stdout+result.stderr);
+  const logs=path.join(workspace,'logs/publish');
+  const log=await readFile(path.join(logs,(await readdir(logs))[0]),'utf8');
+  for(const text of [result.stdout,log]){
+    assert.ok(text.includes(reference),text);
+    assert.match(text,/leads .*openpyxl/);
+    assert.match(text,/boutique .*openpyxl/);
+    assert.match(text,/选 0 重打含环境整包/);
+  }
   const output=path.join(workspace,'release'),folders=await readdir(output);
   assert.equal(folders.length,1);
   const {manifest}=await validateDelivery(path.join(output,folders[0]));
