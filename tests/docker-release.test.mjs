@@ -5,8 +5,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,cp} from 'node:fs/promises';
-import {buildDelivery} from '../scripts/build-delivery.mjs';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,cp,rename} from 'node:fs/promises';
+import {buildDelivery,resumeDelivery} from '../scripts/build-delivery.mjs';
 import {collectWindowsRuntime} from '../scripts/build-delivery.mjs';
 import {spawnSync} from 'node:child_process';
 import {hashFile,validateDelivery,runtimeContract,validateBindings} from '../scripts/delivery-validation.mjs';
@@ -97,6 +97,34 @@ test('runtime failure publishes no completed folder and undeclared files fail va
   assert.ok(!(await readdir(base)).some(name=>name.startsWith('.planhub-partial-')));
   await buildDelivery([app],destination,{collectRuntime:fakeRuntime});
   await writeFile(path.join(destination,'extra.txt'),'undeclared');await assert.rejects(validateDelivery(destination),/file set/);
+});
+
+test('final rename retries transient Windows errors without rebuilding or replacing an existing version',async t=>{
+  const base=await temporary(t),destination=path.join(base,'delivery');
+  const app=await release(base,'planhub',{'index.html':'portal','config/apps.json':'{"groups":[]}'});
+  const delays=[],errors=['EPERM','EBUSY','EACCES'];
+  let collections=0;
+  await buildDelivery([app],destination,{
+    collectRuntime:async (...args)=>{collections++;await fakeRuntime(...args);},
+    renameOptions:{
+      wait:async ms=>{delays.push(ms);assert.ok(!(await readdir(base)).includes('delivery'));},
+      move:async (source,target)=>{
+        if(errors.length)throw Object.assign(new Error('held open'),{code:errors.shift()});
+        await rename(source,target);
+      }
+    }
+  });
+  assert.equal(collections,1);
+  assert.equal(delays.length,3);
+  await validateDelivery(destination);
+  const collision=path.join(base,'appeared');
+  let moves=0;
+  await assert.rejects(buildDelivery([app],collision,{withoutRuntime:true,renameOptions:{
+    move:async ()=>{moves++;throw Object.assign(new Error('busy'),{code:'EPERM'});},
+    wait:async ()=>{await mkdir(collision);await writeFile(path.join(collision,'existing'),'untouched');}
+  }}),/already exists/);
+  assert.equal(moves,1);
+  assert.equal(await readFile(path.join(collision,'existing'),'utf8'),'untouched');
 });
 
 test('complete program-only update skips Windows environment collection and remains a valid Docker delivery',async t=>{
@@ -401,6 +429,39 @@ test('publish batch menu 2 builds only the selected fixtures through the real de
   assert.equal(manifest.selective,true);
   assert.deepEqual(manifest.applications,['leads','boutique']);
   assert.deepEqual(await readdir(path.join(workspace,'staging')),[]);
+
+  // Hold the last rename for the whole retry window, then restart the BAT.
+  const batchId='a'.repeat(32),batch=path.join(workspace,'staging','batch-'+batchId);
+  const target=path.join(output,'planhub-20261215-131247-278');
+  await mkdir(batch);
+  let waited=0;
+  await assert.rejects(buildDelivery([applications.leads.releasePath],target,{
+    selective:true,withoutRuntime:true,root:workspace,batchId,
+    renameOptions:{move:async ()=>{throw Object.assign(new Error('held'),{code:'EPERM'});},wait:async ms=>{waited+=ms;}}
+  }),/held/);
+  assert.equal(waited,30000);
+  const pending=JSON.parse(await readFile(path.join(batch,'pending.json'),'utf8'));
+  const temp=path.join(output,pending.output);
+  assert.ok(!(await readdir(output)).includes(pending.destination));
+  await validateDelivery(temp);
+  const checksumFile=path.join(temp,'delivery.json'),original=await readFile(checksumFile);
+  await writeFile(checksumFile,Buffer.concat([original,Buffer.from(' ')]));
+  await assert.rejects(resumeDelivery(batchId,{root:workspace}),/清单已变化/);
+  await writeFile(checksumFile,original);
+  const page=path.join(temp,'releases/leads/payload/index.html');
+  await writeFile(page,'invalid');
+  await assert.rejects(resumeDelivery(batchId,{root:workspace}),/damaged|校验失败/);
+  await writeFile(page,'leads fixture');
+  const resumed=spawnSync('cmd.exe',['/d','/c','发布应用.bat'],{
+    cwd:workspace,env,encoding:'utf8',input:'R\r\nx\r\n',windowsHide:true,timeout:60000,
+  });
+  assert.equal(resumed.status,0,resumed.error?.message||resumed.stdout+resumed.stderr);
+  assert.match(resumed.stdout,/已完成目录改名/);
+  assert.doesNotMatch(resumed.stdout,/正在打包：/);
+  assert.match(resumed.stdout,/leads .*openpyxl/);
+  assert.deepEqual((await validateDelivery(target)).manifest.applications,['leads']);
+  assert.deepEqual(await readdir(path.join(workspace,'staging')),[]);
+  assert.ok(!(await readdir(output)).includes(pending.output));
 });
 
 test('publish batch logs progress before exit, accepts menu input and preserves the native failure',{skip:process.platform!=='win32'},async t=>{

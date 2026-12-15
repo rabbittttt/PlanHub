@@ -72,11 +72,15 @@ try {
         param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
         Check ($Arguments[0].EndsWith('build-delivery.mjs')) 'Packaging must not invoke the Docker image builder'
         if($Arguments[1] -eq '--check-node-runtime'){$publishTestState.runtimePreflights++;$global:LASTEXITCODE=0;return}
+        Check ($Arguments[-2] -eq '--batch-id' -and $Arguments[-1] -cmatch '^[a-f0-9]{32}$') 'Assembly needs a recovery batch ID'
+        $batchId=$Arguments[-1]
+        $Arguments=$Arguments[0..($Arguments.Count-3)]
         $publishTestState.deliveryArgs=$Arguments
         $outputIndex=if($Arguments -contains '--without-runtime'){5}else{4}
         $output=$Arguments[$outputIndex]
         $staged=$Arguments[($outputIndex+1)..($Arguments.Count-3)]
         $batch=Split-Path -Parent (Split-Path -Parent $staged[0])
+        Check ((Split-Path -Leaf $batch) -ceq ('batch-'+$batchId)) 'Recovery ID must identify the current batch only'
         Check ((Split-Path -Parent $batch) -eq (Join-Path $fixture 'staging') -and (Split-Path -Leaf $batch) -cmatch '^batch-[a-f0-9]{32}$') 'Assembly must consume the current batch'
         $publishTestState.batchPath=$batch
         $deliveryReleases=Join-Path $output 'releases'

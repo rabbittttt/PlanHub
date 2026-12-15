@@ -63,17 +63,42 @@ if($ShowProfiles){
     }
     return
 }
+function Get-PendingDelivery {
+    if(-not (Test-Path -LiteralPath $stagingRoot -PathType Container)){return}
+    Assert-NoReparsePoint $stagingRoot
+    $batches=Get-ChildItem -LiteralPath $stagingRoot -Directory -Filter 'batch-*' |
+        Where-Object { $_.Name -cmatch '^batch-[a-f0-9]{32}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        Sort-Object LastWriteTimeUtc -Descending
+    foreach($batch in $batches){
+        $record=Join-Path $batch.FullName 'pending.json'
+        if(-not (Test-Path -LiteralPath $record -PathType Leaf)){continue}
+        try {
+            Assert-NoReparsePoint $record
+            $pending=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+            if($pending.output -cnotmatch '^\.planhub-partial-[a-zA-Z0-9]{6}$' -or $pending.destination -cnotmatch '^planhub-\d{8}-\d{6}-\d{3}$'){continue}
+            $destination=Join-Path $root ('release/'+$pending.destination)
+            if((Test-Path -LiteralPath $destination) -or -not (Test-Path -LiteralPath (Join-Path $root ('release/'+$pending.output)) -PathType Container)){continue}
+            return [pscustomobject]@{batchId=$batch.Name.Substring(6);destination=$destination}
+        } catch {Write-Warning ('无法读取上次打包记录 '+$record)}
+    }
+}
+$resume=$null
 $batchApps=$apps
 if (-not $BuildOnly -and -not $All -and -not $selective) {
     if($NonInteractive){throw 'Use -All to package all applications or -AppIds to select applications.'}
     Write-Host '0. 打包全部应用及 Windows 运行环境（首次交付选此项）'
     Write-Host '1. 打包全部应用，仅程序（B 复用旧完整包的运行环境）'
     Write-Host '2. 只打包选定应用（可多选，B 保留其他应用和运行环境）'
-    Write-Host '输入 0、1 或 2，然后按回车。'
+    $pending=Get-PendingDelivery
+    if($pending){
+        Write-Host ('R. 重新校验并完成上次改名失败的包（不包含之后的代码修改） '+$pending.destination)
+        Write-Host '输入 0、1、2 或 R，然后按回车。'
+    }else{Write-Host '输入 0、1 或 2，然后按回车。'}
     $selected=Read-Host
-    if($selected -notin @('0','1','2')){throw '请输入 0、1 或 2。'}
+    if($pending -and $selected -eq 'R'){$resume=$pending}
+    elseif($selected -notin @('0','1','2')){throw '请输入 0、1 或 2。'}
     $selective=$selected -eq '2'
-    $All=-not $selective
+    $All=-not $selective -and -not $resume
     $WithoutRuntime=$selected -eq '1'
 }
 if($selective){
@@ -137,8 +162,13 @@ function Publish-Delivery {
     $deliveryArguments=@(if($selective){'--selective'}else{'--complete'})
     if($WithoutRuntime){$deliveryArguments+='--without-runtime'}
     $releasePaths=@($completed.releasePath)
-    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @releasePaths --publish-config $ConfigPath | Out-Host
-    if($LASTEXITCODE -ne 0){throw 'Delivery packaging failed. No completed delivery folder was published.'}
+    & node (Join-Path $root 'scripts/build-delivery.mjs') @deliveryArguments --python $runtimePython $bundleDestination @releasePaths --publish-config $ConfigPath --batch-id $BatchId | Out-Host
+    if($LASTEXITCODE -ne 0){throw '发布包未生成，请查看上方具体错误。'}
+    Complete-PublishDelivery $BatchId $bundleDestination
+}
+
+function Complete-PublishDelivery([string]$BatchId,[string]$bundleDestination) {
+    $batchPath=Join-Path $stagingRoot ('batch-'+$BatchId)
     try {
         $batchItem=Get-Item -LiteralPath $batchPath -Force
         if($batchItem.Parent.FullName -ne $stagingRoot -or $batchItem.Name -cne ('batch-'+$BatchId)){throw 'Unexpected staging directory.'}
@@ -162,7 +192,7 @@ function Publish-Delivery {
     } catch {
         Write-Host ('无法核对试运行环境，请检查 A 的 runtimePython。'+$_.Exception.Message)
     }
-    if(-not $WithoutRuntime){Write-Host '把本次版本文件夹完整复制到 B，按 README.md 准备数据后运行 preview.cmd。'}
+    if(Test-Path -LiteralPath (Join-Path $bundleDestination 'runtime/node/node.exe') -PathType Leaf){Write-Host '把本次版本文件夹完整复制到 B，按 README.md 准备数据后运行 preview.cmd。'}
     if($NonInteractive){return [pscustomobject]@{deliveryPath=$bundleDestination}}
     Open-PublishDeliveryFolder -Path $bundleDestination
 }
@@ -302,6 +332,11 @@ try {
 }
 try {
     if($BuildOnly){Publish-AppVersion -AppId $AppId -Version $Version -ReleasePath $ReleasePath -WorkRoot $stagingRoot}
+    elseif($resume){
+        & node (Join-Path $root 'scripts/build-delivery.mjs') --resume $resume.batchId | Out-Host
+        if($LASTEXITCODE -ne 0){throw '上次打包仍未完成。请根据上方错误处理，勿复制临时目录。'}
+        Complete-PublishDelivery $resume.batchId $resume.destination
+    }
     else{Publish-Delivery}
 } finally {
     $publishLock.Dispose()
