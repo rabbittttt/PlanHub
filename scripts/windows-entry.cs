@@ -1,27 +1,48 @@
-// Windows PowerShell 5.1 / .NET Framework. Only HTTP.sys authenticates callers.
-// This is the browser-facing listener, never put a connection pool in front of it.
+// Windows PowerShell 5.1 / .NET Framework. Inbound Windows authentication
+// only. The worker has no listener. Its only transport is the launcher's pipe.
 using System;
-using System.Collections.Specialized;
-using System.Net;
-using System.Net.Http;
-using System.Security.Principal;
-using System.Threading;
-using System.Net.NetworkInformation;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
 
-public static class PlanHubWindowsEntry
+public sealed class PlanHubWindowsEntry : IDisposable
 {
-    static readonly HashSet<string> Skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-        "Connection","Keep-Alive","Proxy-Authenticate","Proxy-Authorization","TE","Trailer",
-        "Transfer-Encoding","Upgrade","Authorization","Host","Content-Length","Expect",
-        "Forwarded","WWW-Authenticate","Server","Date"
-    };
+    // SSPI structures are pointer-sized on 64-bit Windows.
+    [StructLayout(LayoutKind.Sequential)] struct Handle { public IntPtr Lower, Upper; }
+    [StructLayout(LayoutKind.Sequential)] struct Buffer {
+        public int Size, Type;
+        public IntPtr Data;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Descriptor {
+        public int Version, Count;
+        public IntPtr Buffers;
+        public Descriptor(IntPtr data) { Version=0; Count=1; Buffers=data; }
+    }
 
-    static bool Forward(string name) {
-        return !Skip.Contains(name) && !name.StartsWith("X-PlanHub-",StringComparison.OrdinalIgnoreCase)
-            && !name.StartsWith("X-Config-",StringComparison.OrdinalIgnoreCase)
-            && !name.StartsWith("X-Sop-",StringComparison.OrdinalIgnoreCase)
-            && !name.StartsWith("X-Forwarded-",StringComparison.OrdinalIgnoreCase);
+    [DllImport("secur32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int AcquireCredentialsHandleW(IntPtr principal, string package, int usage,
+        IntPtr logon, IntPtr auth, IntPtr callback, IntPtr arg, out Handle credential, out long expiry);
+    [DllImport("secur32.dll")]
+    static extern int AcceptSecurityContext(ref Handle credential, IntPtr previous, ref Descriptor input,
+        int flags, int representation, out Handle context, ref Descriptor output, out int attributes, out long expiry);
+    [DllImport("secur32.dll")] static extern int QuerySecurityContextToken(ref Handle context, out IntPtr token);
+    [DllImport("secur32.dll")] static extern int FreeContextBuffer(IntPtr buffer);
+    [DllImport("secur32.dll")] static extern int DeleteSecurityContext(ref Handle context);
+    [DllImport("secur32.dll")] static extern int FreeCredentialsHandle(ref Handle credential);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    const int Inbound=1, Token=2, Connection=0x800, AllocateMemory=0x100, ContinueNeeded=0x90312;
+    Handle credential;
+    readonly Dictionary<string,Handle> pending=new Dictionary<string,Handle>();
+    readonly string domain;
+
+    public PlanHubWindowsEntry(string domain) {
+        this.domain=domain;
+        long expiry;
+        if(AcquireCredentialsHandleW(IntPtr.Zero,"Negotiate",Inbound,IntPtr.Zero,IntPtr.Zero,
+            IntPtr.Zero,IntPtr.Zero,out credential,out expiry)!=0)
+            throw new InvalidOperationException("Windows Negotiate is unavailable.");
     }
 
     public static string Employee(string name, string domain) {
@@ -29,102 +50,96 @@ public static class PlanHubWindowsEntry
             String.Equals(domain,Environment.MachineName,StringComparison.OrdinalIgnoreCase) ||
             !name.StartsWith(domain + "\\", StringComparison.OrdinalIgnoreCase)) return null;
         string id = name.Substring(domain.Length+1);
-        return System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\z")
+        return Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\z")
             && !String.Equals(id,"local-debug",StringComparison.OrdinalIgnoreCase) ? id : null;
     }
 
-    public static void CopyHeaders(HttpRequestMessage message, NameValueCollection headers, Uri site, string employee, string key) {
-        foreach(string name in headers.AllKeys) {
-            if(!Forward(name))continue;
-            string[] values=headers.GetValues(name);
-            if(!message.Headers.TryAddWithoutValidation(name,values) && message.Content!=null)
-                message.Content.Headers.TryAddWithoutValidation(name,values);
-        }
-        message.Headers.Host=site.Authority;
-        message.Headers.Add("X-PlanHub-User",employee);
-        message.Headers.Add("X-PlanHub-Key",key);
-    }
-
-    static bool IsLocal(IPAddress address) {
-        foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()) {
-            if(nic.OperationalStatus!=OperationalStatus.Up)continue;
-            foreach(var ip in nic.GetIPProperties().UnicastAddresses)
-                if(ip.Address.Equals(address))return true;
-        }
-        return false;
-    }
-
-    public static void Run(string origin, string domain, int port, string key) {
-        Uri site = new Uri(origin);
-        IPAddress address = IPAddress.Parse(site.Host);
-        if(IPAddress.IsLoopback(address) || !IsLocal(address))
-            throw new InvalidOperationException("publicOrigin must use an IPv4 address on this computer.");
-        using(var server = new HttpListener())
-        using(var client = new HttpClient(new HttpClientHandler {
-            AllowAutoRedirect=false, UseProxy=false, UseCookies=false, UseDefaultCredentials=false,
-            MaxConnectionsPerServer=64
-        })) {
-            client.Timeout = TimeSpan.FromSeconds(125);
-            server.Prefixes.Add(origin + "/");
-            server.AuthenticationSchemes = AuthenticationSchemes.Negotiate;
-            server.UnsafeConnectionNtlmAuthentication = false;
-            server.Start();
-            // Closing the parent's private input pipe releases the public URL.
-            var guard = new Thread(delegate() { Console.ReadLine(); server.Close(); });
-            guard.IsBackground=true;
-            guard.Start();
-            Console.WriteLine("READY");
-            Console.Out.Flush();
-            while(server.IsListening) {
-                HttpListenerContext context;
-                try {context=server.GetContext();}
-                catch(HttpListenerException){if(!server.IsListening)break;throw;}
-                catch(ObjectDisposedException){break;}
-                Relay(context,client,site,domain,port,key);
-            }
-        }
-    }
-
-    static async void Relay(HttpListenerContext ctx, HttpClient client, Uri site, string domain, int port, string key) {
-        var request=ctx.Request;
-        var response=ctx.Response;
-        bool sending=false;
+    string VerifiedEmployee(ref Handle context) {
+        IntPtr token;
+        if(QuerySecurityContextToken(ref context,out token)!=0)return null;
         try {
-            response.StatusCode=403;
-            var principal=ctx.User as WindowsPrincipal;
-            var identity=principal==null?null:principal.Identity as WindowsIdentity;
-            if(identity==null || !identity.IsAuthenticated || identity.IsAnonymous || identity.IsGuest) return;
-            var employee=Employee(identity.Name,domain);
-            string raw=request.RawUrl;
-            if(employee==null || !String.Equals(request.Headers["Host"],site.Authority,StringComparison.OrdinalIgnoreCase)
-               || String.IsNullOrEmpty(raw) || !raw.StartsWith("/") || raw.StartsWith("//") || raw.Contains("\\")
-               || raw.StartsWith("/api/portal/",StringComparison.OrdinalIgnoreCase)) return;
-            var target=new Uri("http://127.0.0.1:"+port+raw);
-            using(var message=new HttpRequestMessage(new HttpMethod(request.HttpMethod),target)) {
-                if(request.HasEntityBody) {
-                    message.Content=new StreamContent(request.InputStream);
-                    if(request.ContentLength64>=0)message.Content.Headers.ContentLength=request.ContentLength64;
-                }
-                CopyHeaders(message,request.Headers,site,employee,key);
-                using(var result=await client.SendAsync(message,HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false)){
-                    response.StatusCode=(int)result.StatusCode;
-                    foreach(var header in result.Headers)
-                        if(Forward(header.Key))foreach(var value in header.Value)response.AppendHeader(header.Key,value);
-                    foreach(var header in result.Content.Headers)
-                        if(Forward(header.Key))foreach(var value in header.Value)response.AppendHeader(header.Key,value);
-                    bool body=request.HttpMethod!="HEAD" && response.StatusCode!=204 && response.StatusCode!=304;
-                    if(result.Content.Headers.ContentLength.HasValue)
-                        response.ContentLength64=result.Content.Headers.ContentLength.Value;
-                    else if(body)response.SendChunked=true;
-                    sending=true;
-                    if(body)await result.Content.CopyToAsync(response.OutputStream).ConfigureAwait(false);
-                }
+            using(var identity=new WindowsIdentity(token)) {
+                if(!identity.IsAuthenticated || identity.IsAnonymous || identity.IsGuest || identity.IsSystem)return null;
+                return Employee(identity.Name,domain);
             }
-        } catch(Exception ex) {
-            Console.Error.WriteLine("Windows entry request failed: "+ex.GetType().Name);
-            try {if(sending)response.Abort();else response.StatusCode=502;}catch(Exception){}
+        } finally {CloseHandle(token);}
+    }
+
+    static IntPtr Pointer(object value) {
+        IntPtr ptr=Marshal.AllocHGlobal(Marshal.SizeOf(value));
+        Marshal.StructureToPtr(value,ptr,false);
+        return ptr;
+    }
+
+    // Calls are serialized on the pipe. Keep a context only while Windows
+    // requests another negotiation round. Never impersonate the client.
+    string Step(string id,string input) {
+        Handle context;
+        bool hasPrevious=pending.TryGetValue(id,out context);
+        if(hasPrevious)pending.Remove(id);
+        IntPtr previous=IntPtr.Zero, data=IntPtr.Zero, incoming=IntPtr.Zero, outgoing=IntPtr.Zero;
+        Buffer result=new Buffer();
+        try {
+            if(input=="-")return null;
+            if(input.Length>90000 || pending.Count>=256)return "DENIED";
+            byte[] bytes=Convert.FromBase64String(input);
+            if(hasPrevious)previous=Pointer(context);
+            data=Marshal.AllocHGlobal(bytes.Length);
+            Marshal.Copy(bytes,0,data,bytes.Length);
+            incoming=Pointer(new Buffer {Type=Token, Size=bytes.Length, Data=data});
+            outgoing=Pointer(new Buffer {Type=Token});
+            Descriptor request=new Descriptor(incoming), reply=new Descriptor(outgoing);
+            long expiry;
+            int attributes;
+            Handle next;
+            int status=AcceptSecurityContext(ref credential,previous,ref request,Connection|AllocateMemory,
+                0x10,out next,ref reply,out attributes,out expiry);
+            result=(Buffer)Marshal.PtrToStructure(outgoing,typeof(Buffer));
+            if(status!=0 && status!=ContinueNeeded)return "DENIED";
+            context=next;
+            string extra="";
+            if(result.Size>0) {
+                byte[] output=new byte[result.Size];
+                Marshal.Copy(result.Data,output,0,output.Length);
+                extra=" "+Convert.ToBase64String(output);
+            }
+            if(status==ContinueNeeded) {
+                pending.Add(id,context);
+                return "CONTINUE"+extra;
+            }
+            string employee=VerifiedEmployee(ref context);
+            return employee==null ? "DENIED" : "OK "+employee+extra;
         } finally {
-            try {response.Close();}catch(Exception){}
+            if(!pending.ContainsKey(id) && (context.Lower!=IntPtr.Zero || context.Upper!=IntPtr.Zero))
+                DeleteSecurityContext(ref context);
+            if(result.Data!=IntPtr.Zero)FreeContextBuffer(result.Data);
+            Marshal.FreeHGlobal(previous);
+            Marshal.FreeHGlobal(incoming);
+            Marshal.FreeHGlobal(outgoing);
+            Marshal.FreeHGlobal(data);
+        }
+    }
+
+    public void Dispose() {
+        foreach(var value in pending.Values){Handle item=value;DeleteSecurityContext(ref item);}
+        pending.Clear();
+        FreeCredentialsHandle(ref credential);
+    }
+
+    public void Run() {
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        string line;
+        while((line=Console.ReadLine())!=null) {
+            string[] fields=line.Split(' ');
+            if(fields.Length!=2 || !Regex.IsMatch(fields[0],@"\A[a-f0-9]{32}\z"))return;
+            string answer;
+            try {answer=Step(fields[0],fields[1]);}
+            catch(Exception) {answer="DENIED";}
+            if(answer!=null) {
+                Console.WriteLine(fields[0]+" "+answer);
+                Console.Out.Flush();
+            }
         }
     }
 }

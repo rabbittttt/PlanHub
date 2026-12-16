@@ -552,7 +552,7 @@ test('prepare creates the vehicle catalog inside the configured shared root with
   assert.equal(again.status,0,again.stderr||again.stdout);assert.equal(await readFile(marker,'utf8'),'preserve existing catalog');
 });
 
-test('Windows bridge compiles, normalizes only domain employees and overwrites incoming credentials',{skip:process.platform!=='win32'},()=>{
+test('Windows verifier compiles, initializes and accepts only domain employees',{skip:process.platform!=='win32'},()=>{
   const checks=String.raw`
     $ErrorActionPreference='Stop'
     . .\scripts\windows-entry.ps1 -Check
@@ -560,25 +560,8 @@ test('Windows bridge compiles, normalizes only domain employees and overwrites i
     foreach($invalid in 'Other\employee7','OFFICE\LOCAL-DEBUG','employee7','OFFICE\','OFFICE\foo\admin'){
       if([PlanHubWindowsEntry]::Employee($invalid,'OFFICE')){throw $invalid}
     }
-    $headers=New-Object System.Collections.Specialized.NameValueCollection
-    foreach($key in 'Authorization','X-PlanHub-Key','X-PlanHub-User','X-Config-Admin','X-Sop-Admin','X-Forwarded-For','Host'){
-      $headers.Add($key,'untrusted')
-    }
-    $headers.Add('Origin','http://192.0.2.2:4173')
-    $headers.Add('Sop-Frame-Identity','frame')
-    $headers.Add('Content-Type','application/json')
-    $m=New-Object System.Net.Http.HttpRequestMessage
-    $m.Content=New-Object System.Net.Http.StringContent('{}')
-    $m.Content.Headers.Clear()
-    [PlanHubWindowsEntry]::CopyHeaders($m,$headers,[uri]'http://192.0.2.2:4173','employee7','private-test')
-    if($m.Headers.ToString().Contains('untrusted')){throw 'Leaked request headers'}
-    if($m.Headers.Host -ne '192.0.2.2:4173' -or $m.Content.Headers.ContentType.MediaType -ne 'application/json'){throw 'Invalid upload'}
-    foreach($key in 'Origin','Sop-Frame-Identity','X-PlanHub-User','X-PlanHub-Key'){
-      $value=@($m.Headers.GetValues($key))
-      $expected=switch($key){'X-PlanHub-User'{'employee7'} 'X-PlanHub-Key'{'private-test'} default{$headers[$key]}}
-      if($value.Count -ne 1 -or $value[0] -ne $expected){throw $key}
-    }
-    $m.Dispose()
+    $verifier=[PlanHubWindowsEntry]::new('OFFICE')
+    $verifier.Dispose()
   `;
   const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',checks],{cwd:root,encoding:'utf8',windowsHide:true});
   assert.equal(result.status,0,result.stderr||result.error?.message);

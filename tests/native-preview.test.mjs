@@ -613,37 +613,34 @@ test('Windows entry rejects invalid settings and leaves the active preview uncha
   for(const bad of [{windowsPreviewDomain:'BAD\\name'},{windowsPreviewDomain:'TEST',publicOrigin:'http://127.0.0.1:4173'},
     {windowsPreviewDomain:'TEST',publicOrigin:'http://192.0.2.1:4173/app/'},{windowsPreviewDomain:'TEST'}]){
     await put(path.join(live,'config.json'),{...source,...bad});
-    await assert.rejects(launch(),/windowsPreviewDomain|publicOrigin|stop-preview.cmd/);
+    await assert.rejects(launch(),/windowsPreviewDomain|publicOrigin|Windows entry is missing|Windows preview requires/);
     assert.equal((await probePortal(PORT)).instanceId,old.instanceId);
   }
 });
 
-test('Windows direct preview owns the entry process and releases it on stop',{skip:process.platform!=='win32'},async t=>{
+test('switch to Windows authentication automatically keeps the original port and stops only the owned worker',{skip:process.platform!=='win32'},async t=>{
   const f=await fixture(t,{dynamic:false}),live=path.join(f.root,'planhub-runtime');
-  const source={...f.config,windowsPreviewDomain:'TEST',publicOrigin:'http://192.0.2.1:4173'};delete source.preview;
+  const source={...f.config,publicOrigin:'http://192.0.2.1:4173'};delete source.preview;
   await put(path.join(live,'config.json'),source);
   await put(path.join(live,'shared','input.txt'),'shared input');
-  // Simulate only the HTTP.sys process boundary. No domain or external socket needed.
-  await put(path.join(f.packageRoot,'launcher/windows-entry.cs'),'fixture');
-  await put(path.join(f.packageRoot,'launcher/windows-entry.ps1'),[
-    "if([Console]::ReadLine() -ne 'http://192.0.2.1:4173'){exit 1}",
-    "if([Console]::ReadLine() -ne 'TEST'){exit 1}",
-    "if([Console]::ReadLine() -ne '"+(PORT+1)+"'){exit 1}",
-    "if([Console]::ReadLine().Length -ne 43){exit 1}",
-    "[Console]::WriteLine('READY')","$null=[Console]::ReadLine()"
-  ].join('\r\n'));
+  for(const name of ['windows-entry.cs','windows-entry.ps1'])
+    await cp(path.join(sourceScripts,name),path.join(f.packageRoot,'launcher',name));
   const files=await hashFiles(f.packageRoot);delete files['delivery.json'];
   await put(path.join(f.packageRoot,'delivery.json'),{...f.manifest,files});
-  const launch=()=>switchNativePreview(f.packageRoot,live,'DEPT\\user',{settleMs:100,timeoutMs:20000});
-  try{
-    const receipt=await launch();
-    assert.equal(receipt.port,PORT+1);
-    assert.equal((await launch()).instanceId,receipt.instanceId);
-    const ports=await readJson(path.join(live,'native-ports.json'));
-    assert.ok(ports.windowsEntryPid>0);
-    assert.equal((await fetch('http://127.0.0.1:'+(PORT+1))).status,403);
-    assert.equal((await fetch(await browserOrigin(live))).status,200);
-    await stopNativePreview(live);
-    assert.throws(()=>process.kill(ports.windowsEntryPid,0),{code:'ESRCH'});
-  }finally{if(await probePortal(PORT+1))await stopNativePreview(live);}
+  const launch=()=>switchNativePreview(f.packageRoot,live,'DEPT\\user',{settleMs:100,timeoutMs:30000});
+  const old=await launch();
+  await put(path.join(live,'config.json'),{...source,windowsPreviewDomain:'TEST'});
+  const receipt=await launch();
+  assert.equal(receipt.port,PORT);
+  assert.notEqual(receipt.instanceId,old.instanceId);
+  assert.equal((await launch()).instanceId,receipt.instanceId);
+  const ports=await readJson(path.join(live,'native-ports.json'));
+  assert.ok(ports.windowsEntryPid>0);
+  const guest=await fetch(ORIGIN);
+  assert.equal(guest.status,401);
+  assert.equal(guest.headers.get('www-authenticate'),'Negotiate');
+  assert.equal((await fetch(ORIGIN,{headers:{Authorization:'Negotiate dGVzdA=='}})).status,403);
+  assert.equal((await fetch(await browserOrigin(live))).status,200);
+  await stopNativePreview(live);
+  assert.throws(()=>process.kill(ports.windowsEntryPid,0),{code:'ESRCH'});
 });

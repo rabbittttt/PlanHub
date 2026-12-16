@@ -8,9 +8,9 @@ export const LOCAL_PREVIEW_ORIGIN=`http://127.0.0.1:${LOCAL_PREVIEW_PORT}`;
 
 export function validatePreviewConfig(config,{allowLegacy=false}={}){
   const preview=config?.preview;
-  const port=preview?.mode==='direct' && config.windowsPreviewDomain!==undefined ? LOCAL_PREVIEW_PORT+1 : LOCAL_PREVIEW_PORT;
+  const port=LOCAL_PREVIEW_PORT;
   const originMatches=config?.publicOrigin==='http://127.0.0.1:'+port&&config?.port===port;
-  const legacyMatches=allowLegacy&&config?.publicOrigin==='http://127.0.0.1:4174'&&config?.port===4174;
+  const legacyMatches=allowLegacy&&[4174,port+1].includes(config?.port)&&config?.publicOrigin==='http://127.0.0.1:'+config.port;
   if(!preview||typeof preview!=='object'||Array.isArray(preview)||preview.schemaVersion!==1||(!originMatches&&!legacyMatches)||config.listenAddress!=='127.0.0.1')throw new Error('Local preview requires schema 1 and '+LOCAL_PREVIEW_ORIGIN+' bound to 127.0.0.1.');
   if(typeof preview.user!=='string'||preview.user.length>100||!/^([A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(preview.user))throw new Error('Local preview requires the launching Windows account or its SID identity.');
   if(typeof preview.sourceDirectory!=='string'||!preview.sourceDirectory.trim()||/[\x00-\x1f\x7f]/.test(preview.sourceDirectory)||typeof preview.createdAt!=='string'||!Number.isFinite(Date.parse(preview.createdAt)))throw new Error('Local preview requires snapshot source metadata.');
@@ -45,10 +45,7 @@ function gatewayEmployee(request,config){
   const headers=request.headersDistinct;
   const keys=headers['x-planhub-key'];
   if(keys?.length!==1)return null;
-  // The bundled Windows entry has a private per-process channel. Never
-  // accept a gateway fallback if it is enabled but not connected.
-  const secret=config.windowsPreviewDomain===undefined?config.proxySecret:config.windowsEntryKey;
-  if(!secret)return null;
+  const secret=config.proxySecret;
   const actual=Buffer.from(keys[0]), expected=Buffer.from(secret);
   if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return null;
   if(headers['x-planhub-user']?.length!==1||headers.host?.length!==1||
@@ -62,11 +59,26 @@ function gatewayEmployee(request,config){
   return /^([a-z0-9][a-z0-9_.-]*)$/i.test(employee)&&employee.toLowerCase()!=='local-debug'?employee:null;
 }
 
-export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false}){
+// A transparent HTTP forwarder may preserve the external host or rewrite
+// it to the upstream. Neither the host nor a client-supplied header is proof.
+function windowsRequest(request,config){
+  if(!config.previewGatewayOrigin||request.socket.remoteAddress!=='127.0.0.1'||
+     !request.url.startsWith('/')||request.url.startsWith('//'))return false;
+  const h=request.headersDistinct;
+  if(h.host?.length!==1||h.origin?.length>1||h.authorization?.length>1||
+    h['sec-fetch-site']?.length>1||h['x-planhub-user']||h['x-planhub-key'])return false;
+  const origins=[config.previewGatewayOrigin,config.publicOrigin];
+  if(!origins.some(value=>new URL(value).host===h.host[0]))return false;
+  if(h.origin&&!origins.includes(h.origin[0]))return false;
+  return ['GET','HEAD'].includes(request.method)||Boolean(h.origin&&h['sec-fetch-site']?.[0]!=='cross-site');
+}
+
+export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate}){
   const preview=validatePreviewConfig(config);
   if(!Number.isInteger(targetPort)||targetPort<1||targetPort>65535)throw new Error('Invalid authenticated preview portal port.');
   const active=new Set();
-  const server=http.createServer((request,response)=>{
+  const windows=!debug&&preview.mode==='direct'&&config.windowsPreviewDomain!==undefined;
+  const server=http.createServer(windows?{maxHeaderSize:98304}:{},async (request,response)=>{
     const send=(status,message)=>{
       if(response.headersSent){response.destroy();return;}
       response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
@@ -80,7 +92,17 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       if(!direct||request.socket.remoteAddress!=='127.0.0.1'||!permitted(request,{publicOrigin}))actor=null;
       else actor='local-debug';
     }else if(direct&&!control){
-      actor=gatewayEmployee(request,config);
+      if(windows){
+        if(!authenticate||!windowsRequest(request,config))actor=null;
+        else {
+          try{actor=await authenticate(request,response);}
+          catch{return send(503,'Windows 身份核验暂不可用。');}
+          if(response.destroyed)return;
+          if(actor===401)return send(401,'请使用 Windows 域账号登录。');
+          if(actor===503)return send(503,'Windows 身份核验暂不可用。');
+          if(typeof actor!=='string')actor=null;
+        }
+      }else actor=gatewayEmployee(request,config);
     }else if(!permitted(request,config))actor=null;
     if(!actor){
       request.resume();
@@ -89,6 +111,7 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
     }
     const headers=withoutTransportIdentity(request.headers,{allowControl:control});
     if(direct&&!control){
+      delete headers.authorization;
       if(headers.origin)headers.origin=config.publicOrigin;
       if(headers['sop-frame-identity']){
         try{
@@ -101,7 +124,19 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
     headers.host=new URL(config.publicOrigin).host;
     headers['x-planhub-key']=config.proxySecret;
     headers['x-planhub-user']=actor;
-    const upstream=forwardRequest(request,response,{hostname:'127.0.0.1',port:targetPort,path:request.url,headers},send,withoutTransportIdentity);
+    const downstream=incoming=>{
+      const clean=withoutTransportIdentity(incoming);
+      if(windows){
+        delete clean['www-authenticate'];
+        if(clean['set-cookie']){
+          clean['set-cookie']=[...(response.getHeader('set-cookie')||[])].concat(
+            clean['set-cookie'].filter(c=>!/^PlanHubWin(?:Session|Round)=/i.test(c)));
+        }
+        clean['cache-control']='private, no-store';
+      }
+      return clean;
+    };
+    const upstream=forwardRequest(request,response,{hostname:'127.0.0.1',port:targetPort,path:request.url,headers},send,downstream);
     active.add(upstream);upstream.once('close',()=>active.delete(upstream));
   });
   server.on('upgrade',(_request,socket)=>socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'));
@@ -112,10 +147,10 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
 
 function listen(server,port,host){return new Promise((resolve,reject)=>{const fail=error=>{server.removeListener('listening',ready);reject(error);};const ready=()=>{server.removeListener('error',fail);resolve();};server.once('error',fail);server.once('listening',ready);server.listen(port,host);});}
 
-export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0.0.0',allowControl=false}={}){
+export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0.0.0',allowControl=false,authenticate}={}){
   validatePreviewConfig(config);
   await listen(portal,0,'127.0.0.1');
-  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl});
+  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate});
   const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
   const stopPortal=()=>{
     if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}

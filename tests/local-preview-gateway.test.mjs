@@ -1,3 +1,4 @@
+import {windowsAuth} from '../scripts/windows-entry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -17,7 +18,7 @@ function request(port,{url='/',method='GET',headers={Host:'127.0.0.1:4173'},body
     req.on('error',reject);req.end(body);
   });
 }
-async function fixture(t,config=configuration()){
+async function fixture(t,config=configuration(),authenticate){
   const directory=await mkdtemp(path.join(os.tmpdir(),'planhub-preview-http-'));
   t.after(async()=>{assert.equal(path.dirname(directory),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('planhub-preview-http-'));await rm(directory,{recursive:true,force:true});});
   await writeFile(path.join(directory,'index.html'),'unchanged portal page');
@@ -37,7 +38,7 @@ async function fixture(t,config=configuration()){
     await writeFile(path.join(directory,'config/apps.json'),JSON.stringify({platform:{defaultApp:'home'},groups:[{apps}]}));
   }
   const authenticated=createContainerPortal(directory,bindings,config,{root:directory});
-  const gateway=await startLocalPreviewPortal(authenticated,config,{host:'127.0.0.1',port:0});t.after(()=>close(gateway));
+  const gateway=await startLocalPreviewPortal(authenticated,config,{authenticate,host:'127.0.0.1',port:0});t.after(()=>close(gateway));
   return {gateway,authenticated,port:gateway.address().port,calls,directory,config};
 }
 
@@ -182,39 +183,66 @@ test('native management stays on its own listener and the embedded portal requir
   assert.equal((await fetch(local+admin)).status,200);
 });
 
-test('Windows direct entry accepts only its private channel and separates employees on every request',async t=>{
+test('Windows identity follows the browser through a pooled HTTP forwarder, never an upstream socket',async t=>{
   const config=configuration();
   config.preview.mode='direct';
   config.windowsPreviewDomain='EXAMPLE';
-  config.windowsEntryKey='w'.repeat(43);
-  config.port++;
-  config.publicOrigin='http://127.0.0.1:'+config.port;
   config.previewGatewayOrigin='http://192.0.2.1:4173';
   config.accessAdmins=['manager'];
   config.appAccess=[{accounts:['manager','employee'],apps:['sop']},{accounts:['manager'],apps:['vehicle-config']}];
-  const {port,gateway,calls}=await fixture(t,config);
-  const headers={Host:'192.0.2.1:4173','X-PlanHub-User':'manager','X-PlanHub-Key':config.windowsEntryKey};
-  const get=(url,extra={})=>request(port,{url,headers:{...headers,...extra}});
+  let time=0;
+  const active=new Set();
+  const verifier={
+    cancel:id=>active.delete(id),
+    step:async(id,input)=>{
+      if(input==='c3RhcnQ='){active.add(id);return ['CONTINUE','bmV4dA=='];}
+      if(!active.delete(id))return ['DENIED'];
+      return ['OK',input==='bQ=='?'manager':'employee'];
+    }
+  };
+  const {port,gateway,calls}=await fixture(t,config,windowsAuth(verifier,config.previewGatewayOrigin,()=>time));
+  const pool=new http.Agent({keepAlive:true,maxSockets:1});
+  const sockets=new Set();
+  const proxy=http.createServer((req,res)=>{
+    const upstream=http.request({host:'127.0.0.1',port,method:req.method,path:req.url,agent:pool,
+      headers:{...req.headers,host:'127.0.0.1:4173',connection:'keep-alive'}},incoming=>{
+      sockets.add(incoming.socket);res.writeHead(incoming.statusCode,incoming.headers);incoming.pipe(res);
+    });
+    req.pipe(upstream);
+  });
+  const external=await listen(proxy);
+  t.after(()=>{pool.destroy();return close(proxy);});
+  const get=(url,headers={})=>request(external,{url,headers:{Host:'192.0.2.1:4173',...headers}});
   const menu='/config/apps.json',admin='/api/planhub/access';
-  assert.equal((await request(port)).status,403);
-  assert.equal((await get(menu,{'X-PlanHub-Key':config.proxySecret})).status,403);
-  assert.equal((await get(menu,{'X-PlanHub-User':'local-debug'})).status,403);
-  assert.equal((await get(menu,{Host:'other.example'})).status,403);
-  assert.equal((await get(admin)).status,200);
-  const other={'X-PlanHub-User':'employee','X-SOP-Admin':'1','X-Config-Admin':'1'};
+  const cookie=reply=>reply.headers['set-cookie'][0].split(';')[0];
+  const begin=async()=>cookie(await get('/',{Authorization:'Negotiate c3RhcnQ='}));
+  const finish=async(round,proof)=>cookie(await get('/',{Cookie:round,Authorization:'Negotiate '+proof}));
+  assert.equal((await get('/')).status,401);
+  const first=await begin(),second=await begin();
+  assert.notEqual(first,second);
+  const manager={Cookie:await finish(first,'bQ==')};
+  const other={Cookie:await finish(second,'ZQ=='),'X-SOP-Admin':'1','X-Config-Admin':'1'};
+  assert.equal((await get(admin,manager)).status,200);
   assert.equal((await get(admin,other)).status,403);
   assert.equal((await get('/vehicle-config/',other)).status,403);
-  assert.equal((await get('/vehicle-config/')).status,200);
+  assert.equal((await get('/vehicle-config/',manager)).status,200);
   assert.equal(calls.at(-1).headers['x-config-user'],'manager');
+  assert.equal(calls.at(-1).headers.cookie,undefined);
+  assert.equal(calls.at(-1).headers.authorization,undefined);
+  assert.equal((await get(admin)).status,401);
+  assert.equal((await get(menu,{'X-PlanHub-User':'manager','X-PlanHub-Key':config.proxySecret})).status,403);
   const result=await get(menu,other);
   assert.equal(result.headers['planhub-account'],'employee');
   assert.equal(JSON.parse(result.body).platform.canManageAccess,false);
   assert.equal((await get('/sop/',{...other,'Sop-Frame-Identity':encodeURIComponent(JSON.stringify({account:'manager'}))})).status,403);
-  const post=origin=>request(port,{url:'/sop/save',method:'POST',headers:{...headers,...other,Origin:origin},body:'test'});
+  const post=origin=>request(external,{url:'/sop/save',method:'POST',headers:{...other,Origin:origin},body:'test'});
   assert.equal((await post('http://wrong.example')).status,403);
   assert.equal((await post(config.previewGatewayOrigin)).status,201);
   assert.equal(calls.at(-1).headers['x-sop-user'],'b64:'+Buffer.from('employee').toString('base64'));
   assert.equal(calls.at(-1).headers['x-sop-admin'],'0');
   assert.equal(calls.at(-1).headers.origin,config.publicOrigin);
   assert.equal((await fetch('http://127.0.0.1:'+gateway.debugPort+admin)).status,200);
+  assert.equal(sockets.size,1);
+  time=9*60*60*1000;
+  assert.equal((await get(admin,manager)).status,401);
 });
