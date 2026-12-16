@@ -20,7 +20,7 @@ async function fixture(t,accessAdmins=[owner],seed=true){
   const tmp=await mkdtemp(path.join(os.tmpdir(),'planhub-admin-'));
   const root=path.join(tmp,'runtime'),payload=path.join(tmp,'payload');
   let portal,port;
-  const service=http.createServer((_req,res)=>res.end('ok'));
+  const service=http.createServer((req,res)=>res.end(req.url==='/sop/admin-check'?req.headers['x-sop-admin']:'ok'));
   async function close(server){
     if(server?.listening)await new Promise(resolve=>{server.closeAllConnections();server.close(resolve);});
   }
@@ -272,4 +272,21 @@ test('retiring a published app keeps other grants but bars new grants for the re
   assert.equal((await request(owner,'/sop/')).status,200);
   assert.equal((await request(owner,endpoint,{revision:current.revision,members})).status,400);
   assert.deepEqual((await read()).members,current.members);
+});
+
+test('SOP receives the current portal role independently of app access', async t=>{
+  const {request,read,restart}=await fixture(t);
+  const role=()=>request(member,'/sop/admin-check',undefined,{'X-SOP-Admin':'1'});
+  const setAdmins=async admins=>{
+    const {revision,members}=await read();
+    assert.equal((await request(owner,endpoint,{revision,members,admins})).status,200);
+  };
+  assert.equal((await request(owner,'/sop/admin-check')).status,403);
+  assert.equal((await role()).text,'0');
+  await setAdmins([owner,member]);
+  assert.equal((await role()).text,'1');
+  await setAdmins([owner]);
+  assert.equal((await role()).text,'0');
+  await restart();
+  assert.equal((await role()).text,'0');
 });

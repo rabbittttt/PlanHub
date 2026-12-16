@@ -124,6 +124,7 @@ export function createServer({
       proxyRequest(request,response,{target,headersForRequest:()=>({
         host: new URL(target).host,
         'x-sop-proxy-key': sopProxy.secret,
+        'x-sop-admin': appAccess?.canManage?.(request.portalActor) ? '1' : '0',
         'x-sop-user': typeof sopProxy.user === 'function' ? sopProxy.user(request) : sopProxy.user
       })},request.url,send);
       return;
