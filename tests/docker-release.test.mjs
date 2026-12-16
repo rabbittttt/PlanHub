@@ -432,6 +432,9 @@ test('publish batch menu 2 builds only the selected fixtures through the real de
     schemaVersion:1,program:{folder:reference,contract:'old'},
     runtime:{folder:reference,python:version,versions:{},packages:{}},
   });
+  const oldBatch=path.join(workspace,'staging','batch-'+'b'.repeat(32),'build');
+  await mkdir(oldBatch,{recursive:true});
+  await json(path.join(oldBatch,'config.json'),{});
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'));
   const result=spawnSync('cmd.exe',['/d','/c','发布应用.bat'],{
     cwd:workspace,env,encoding:'utf8',input:'2\r\n3,2,3\r\nx\r\n',windowsHide:true,timeout:60000,
@@ -440,6 +443,10 @@ test('publish batch menu 2 builds only the selected fixtures through the real de
   const logs=path.join(workspace,'logs/publish');
   const log=await readFile(path.join(logs,(await readdir(logs))[0]),'utf8');
   for(const text of [result.stdout,log]){
+    // Windows can expand the runner's short TEMP path in PowerShell output.
+    assert.match(text,/历史暂存目录已清理：.*batch-b{32}/);
+    assert.match(text,/本次暂存目录已清理：.*batch-[a-f0-9]{32}/);
+    assert.ok(text.indexOf('历史暂存目录已清理')<text.indexOf('本次打包暂存目录'),text);
     assert.ok(text.includes(reference),text);
     assert.match(text,/leads .*openpyxl/);
     assert.match(text,/boutique .*openpyxl/);
@@ -478,6 +485,8 @@ test('publish batch menu 2 builds only the selected fixtures through the real de
     cwd:workspace,env,encoding:'utf8',input:'R\r\nx\r\n',windowsHide:true,timeout:60000,
   });
   assert.equal(resumed.status,0,resumed.error?.message||resumed.stdout+resumed.stderr);
+  assert.match(resumed.stdout,/保留含恢复记录的暂存目录/);
+  assert.match(resumed.stdout,/本次暂存目录已清理/);
   assert.match(resumed.stdout,/已完成目录改名/);
   assert.doesNotMatch(resumed.stdout,/正在打包：/);
   assert.match(resumed.stdout,/leads .*openpyxl/);

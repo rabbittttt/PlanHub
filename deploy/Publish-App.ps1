@@ -63,16 +63,18 @@ if($ShowProfiles){
     }
     return
 }
+function Get-PublishBatches {
+    Assert-NoReparsePoint $stagingRoot
+    Get-ChildItem -LiteralPath $stagingRoot -Directory -Force -Filter 'batch-*' |
+        Where-Object { $_.Name -cmatch '^batch-[a-f0-9]{32}\z' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+}
 function Get-PendingDelivery {
     if(-not (Test-Path -LiteralPath $stagingRoot -PathType Container)){return}
-    Assert-NoReparsePoint $stagingRoot
-    $batches=Get-ChildItem -LiteralPath $stagingRoot -Directory -Filter 'batch-*' |
-        Where-Object { $_.Name -cmatch '^batch-[a-f0-9]{32}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-        Sort-Object LastWriteTimeUtc -Descending
+    $batches=Get-PublishBatches | Sort-Object LastWriteTimeUtc -Descending
     foreach($batch in $batches){
         $record=Join-Path $batch.FullName 'pending.json'
-        if(-not (Test-Path -LiteralPath $record -PathType Leaf)){continue}
         try {
+            if(-not (Test-Path -LiteralPath $record -PathType Leaf)){continue}
             Assert-NoReparsePoint $record
             $pending=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
             if($pending.output -cnotmatch '^\.planhub-partial-[a-zA-Z0-9]{6}$' -or $pending.destination -cnotmatch '^planhub-\d{8}-\d{6}-\d{3}$'){continue}
@@ -167,19 +169,99 @@ function Publish-Delivery {
     Complete-PublishDelivery $BatchId $bundleDestination
 }
 
-function Complete-PublishDelivery([string]$BatchId,[string]$bundleDestination) {
-    $batchPath=Join-Path $stagingRoot ('batch-'+$BatchId)
-    try {
-        $batchItem=Get-Item -LiteralPath $batchPath -Force
-        if($batchItem.Parent.FullName -ne $stagingRoot -or $batchItem.Name -cne ('batch-'+$BatchId)){throw 'Unexpected staging directory.'}
-        Assert-NoReparsePoint $batchItem.FullName
-        Get-ChildItem -LiteralPath $batchPath -Recurse -Force | ForEach-Object {
-            if($_.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "暂存目录含有链接：$($_.FullName)"}
+function Get-ReferencedPublishBatches {
+    # A prepared application can be configured to use an earlier staged release.
+    $paths=@($ConfigPath,$runtimePython)
+    foreach($settings in @($defaults,$config)){
+        $profiles=Get-PublishValue $settings 'applications'
+        if($null -eq $profiles){continue}
+        foreach($property in $profiles.PSObject.Properties){
+            $profile=$property.Value
+            $builder=Get-PublishValue $profile 'build'
+            $paths+=Get-PublishValue $profile 'releasePath'
+            $paths+=Get-PublishValue $profile 'sourceRoot'
+            $paths+=Get-PublishValue $builder 'cwd'
+            $paths+=Get-PublishValue $builder 'command'
         }
-        Remove-Item -LiteralPath $batchPath -Recurse -Force
-    } catch {
-        Write-Warning ("交付包已生成，本次暂存目录未完全清理："+$batchPath+"。"+$_.Exception.Message)
     }
+    $prefix=$stagingRoot+[IO.Path]::DirectorySeparatorChar
+    foreach($value in $paths){
+        if(-not $value){continue}
+        $absolute=Resolve-PublishPath $value $root
+        if($absolute.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){
+            $absolute.Substring($prefix.Length).Split([IO.Path]::DirectorySeparatorChar)[0]
+        }
+    }
+}
+
+function Clear-PublishStaging {
+    param([string]$CompletedBatchId)
+    $history=-not $PSBoundParameters.ContainsKey('CompletedBatchId')
+    try {
+        if($history){
+            $scope='历史'
+            $protected=@(Get-ReferencedPublishBatches)
+            $names=@(Get-PublishBatches | Select-Object -ExpandProperty Name)
+            if(-not $names.Count){Write-Host '没有待清理的历史暂存批次。';return}
+        }else{
+            $scope='本次'
+            $names=@('batch-'+$CompletedBatchId)
+        }
+    } catch {
+        Write-Warning ('无法检查历史暂存批次，跳过清理。'+$_.Exception.Message)
+        return
+    }
+    # Share a single 30-second retry schedule across all locked directories.
+    $delays=@(250,750,1500,2500,5000,5000,5000,5000,5000)
+    for($attempt=0;$names.Count;$attempt++){
+        $retry=@()
+        foreach($name in $names){
+            if($name -cnotmatch '^batch-[a-f0-9]{32}\z'){throw 'Unexpected staging batch name.'}
+            $batchPath=Join-Path $stagingRoot $name
+            try {
+                $batchItem=Get-Item -LiteralPath $batchPath -Force
+                if(-not $batchItem.PSIsContainer -or $batchItem.Parent.FullName -ne $stagingRoot -or $batchItem.Name -cne $name){throw 'Unexpected staging directory.'}
+                Assert-NoReparsePoint $batchItem.FullName
+                if($history -and $protected -contains $name){
+                    Write-Host ("保留发布配置正在使用的暂存目录："+$batchPath)
+                    continue
+                }
+                $record=Join-Path $batchPath 'pending.json'
+                if($history -and (Test-Path -LiteralPath $record)){
+                    Write-Host ("保留含恢复记录的暂存目录："+$batchPath)
+                    continue
+                }
+                Get-ChildItem -LiteralPath $batchPath -Recurse -Force | ForEach-Object {
+                    if($_.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "暂存目录含有链接：$($_.FullName)"}
+                }
+                # A successful R no longer needs its marker, even if another file stays locked.
+                if(-not $history -and (Test-Path -LiteralPath $record -PathType Leaf)){
+                    Remove-Item -LiteralPath $record -Force
+                }
+                Remove-Item -LiteralPath $batchItem.FullName -Recurse -Force
+                if(Test-Path -LiteralPath $batchPath){throw '删除后仍存在。'}
+                Write-Host ($scope+'暂存目录已清理：'+$batchPath)
+            } catch {
+                $reason=$_.Exception.GetBaseException()
+                if($attempt -lt $delays.Count -and ($reason.HResult -band 65535) -in @(5,32,33,145)){
+                    $retry+=$name
+                    if($attempt -eq 0){Write-Host ($scope+'暂存目录清理受阻：'+$batchPath+'。'+$reason.Message)}
+                }else{
+                    $warning=if($history){'历史暂存目录未完全清理：'}else{'交付包已生成，本次暂存目录未完全清理：'}
+                    Write-Warning ($warning+$batchPath+'。'+$reason.Message+' 下次发布前将再次尝试。')
+                }
+            }
+        }
+        $names=$retry
+        if($names.Count){
+            Write-Host ('{0}暂存清理将在 {1} 秒后重试 {2}/{3}，剩余 {4} 个批次。' -f $scope,($delays[$attempt]/1000),($attempt+1),$delays.Count,$names.Count)
+            Start-Sleep -Milliseconds $delays[$attempt]
+        }
+    }
+}
+
+function Complete-PublishDelivery([string]$BatchId,[string]$bundleDestination) {
+    Clear-PublishStaging -CompletedBatchId $BatchId
     Write-Host "`n打包完成。版本文件夹："
     Write-Host $bundleDestination
     Write-Host 'Windows 试运行建议（仅根据 A 的打包记录，B 以 preview.cmd 预检为准）'
@@ -331,6 +413,7 @@ try {
     throw
 }
 try {
+    if(-not $BuildOnly){Clear-PublishStaging}
     if($BuildOnly){Publish-AppVersion -AppId $AppId -Version $Version -ReleasePath $ReleasePath -WorkRoot $stagingRoot}
     elseif($resume){
         & node (Join-Path $root 'scripts/build-delivery.mjs') --resume $resume.batchId | Out-Host

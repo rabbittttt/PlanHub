@@ -8,7 +8,7 @@ $fixture=Join-Path $scratch 'workspace'
 function Put($Path,$Value){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path));[IO.File]::WriteAllText($Path,$Value,(New-Object Text.UTF8Encoding($false)))}
 function Check($Value,$Message){if(-not $Value){throw $Message};$publishTestState.checks++}
 function Reject([scriptblock]$Run){$failed=$false;try{& $Run|Out-Null}catch{$failed=$true};Check $failed 'Expected rejection'}
-$publishTestState=[pscustomobject]@{checks=0;deliveryArgs=$null;runtimePreflights=0;batchPath=$null;failAssembly=$false}
+$publishTestState=[pscustomobject]@{checks=0;deliveryArgs=$null;runtimePreflights=0;batchPath=$null;failAssembly=$false;lockNext=$false;held=$null;waited=0}
 [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'deploy'))
 foreach($name in @('Publish-App.ps1','Publish.Common.ps1','App.Release.ps1','Sop.Release.ps1','Deployment.Common.ps1','New-AppRelease.ps1','publish.example.json')){Copy-Item -LiteralPath (Join-Path $deploy $name) -Destination (Join-Path $fixture 'deploy')}
 Put (Join-Path $fixture 'portal/index.html') 'portal fixture'
@@ -94,6 +94,12 @@ try {
             [void][IO.Directory]::CreateDirectory($deliveryReleases)
             Copy-Item -LiteralPath $item -Destination (Join-Path $deliveryReleases $id) -Recurse
         }
+        if($publishTestState.lockNext){
+            $publishTestState.lockNext=$false
+            $heldPath=Join-Path $batch 'build/config.json'
+            Put $heldPath '{}'
+            $publishTestState.held=[IO.File]::Open($heldPath,'Open','Read','None')
+        }
         $global:LASTEXITCODE=0
     }
     Reject {& $publish -AppId planhub -Version docker-v2 -ConfigPath $config -NonInteractive}
@@ -140,6 +146,7 @@ try {
     Check ((Test-Path -LiteralPath $failedBuild) -and (Test-Path -LiteralPath $failedRelease)) 'Failed delivery must retain its build and validated application'
     $publishTestState.failAssembly=$false
     $all=& $publish -All -Version all-v3 -ConfigPath $config -NonInteractive
+    Check (-not(Test-Path -LiteralPath $failedBatch)) 'A new delivery must clear the previous failed batch'
     Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Complete delivery left its staging batch'
     Check ($publishTestState.deliveryArgs[1] -eq '--complete') 'Selection 0 must enforce a complete delivery package'
     Check (Test-Path -LiteralPath $all.deliveryPath -PathType Container) 'Selection 0 did not return a delivery folder'
@@ -156,23 +163,54 @@ try {
     Check ($publishTestState.runtimePreflights -eq $preflights) 'Menu selection 1 should skip the Windows runtime preflight'
     $programOnly=& $publish -All -WithoutRuntime -Version all-code-v4 -ConfigPath $config -NonInteractive
     Check (-not(Test-Path -LiteralPath $publishTestState.batchPath)) 'Program-only delivery left its staging batch'
-    Check ((Test-Path -LiteralPath $failedBuild) -and (Test-Path -LiteralPath $failedRelease)) 'A later successful delivery removed an earlier failed batch'
     Check ((Test-Path -LiteralPath (Join-Path $result.releasePath 'app-release.json')) -and (Test-Path -LiteralPath (Join-Path $fixture 'staging/build/planhub-test-v1/index.html'))) 'A full delivery removed standalone BuildOnly outputs'
     Check ($publishTestState.deliveryArgs[1] -eq '--complete' -and $publishTestState.deliveryArgs[2] -eq '--without-runtime') 'Program-only delivery must include the complete application set and omit Windows runtime'
     Check ($publishTestState.runtimePreflights -eq $preflights) 'Program-only update must skip the Windows runtime license preflight'
     Check (Test-Path -LiteralPath $programOnly.deliveryPath -PathType Container) 'Program-only update did not return a delivery folder'
     Check ($publishTestState.deliveryArgs.Count -eq 9 -and $publishTestState.deliveryArgs[-1] -eq $config) 'Program-only update lost its built release'
     Reject {& $publish -AppId planhub -WithoutRuntime -Version invalid-code -ConfigPath $config -NonInteractive}
+
+    # Exercise Windows sharing violations with a real handle. Skip only the wall-clock delay.
+    function Start-Sleep([int]$Milliseconds){$publishTestState.waited+=$Milliseconds}
+    $publishTestState.lockNext=$true
+    $busy=& $publish -All -WithoutRuntime -Version locked -ConfigPath $config -NonInteractive -WarningVariable cleanupWarnings
+    $leftover=$publishTestState.batchPath
+    Check ($publishTestState.waited -eq 30000) 'A persistent lock must stop retries after 30 seconds'
+    Check ((Test-Path -LiteralPath $leftover) -and (Test-Path -LiteralPath $busy.deliveryPath)) 'A cleanup warning must preserve the completed delivery'
+    Check (("$cleanupWarnings" -match '本次暂存目录未完全清理') -and ("$cleanupWarnings" -match 'config.json')) 'Cleanup failure must identify the locked file'
+
+    $staging=Join-Path $fixture 'staging'
+    $protectedName='batch-'+('b'*32)
+    $configured=Join-Path $staging "$protectedName/releases/selected"
+    Put (Join-Path $configured 'app-release.json') '{}'
+    $localProfiles.custom.releasePath="staging/$protectedName/releases/selected"
+    Write-AppReleaseJson $config @{applications=$localProfiles}
+    $unrelated=Join-Path $staging 'batch-not-a-guid/notes.txt'
+    Put $unrelated 'keep'
+    $pending=Join-Path $staging ('batch-'+('c'*32)+'/pending.json')
+    Put $pending '{"output":".planhub-partial-abcdef","destination":"planhub-20261215-010203-004"}'
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'release/.planhub-partial-abcdef'))
+    $publishTestState.waited=0
+    function Start-Sleep([int]$Milliseconds){
+        $publishTestState.waited+=$Milliseconds
+        $publishTestState.held.Dispose()
+    }
+    & $publish -All -WithoutRuntime -Version retry-lock -ConfigPath $config -NonInteractive | Out-Null
+    Remove-Item Function:Start-Sleep
+    Check ($publishTestState.waited -eq 250 -and -not (Test-Path -LiteralPath $leftover)) 'A new delivery should retry and clear a previously locked file'
+    Check ((Test-Path -LiteralPath $configured) -and (Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $unrelated)) 'Configured inputs, recovery batches and unrelated directories must be preserved'
+    Check (Test-Path -LiteralPath $busy.deliveryPath) 'History cleanup must not touch the previous delivery'
     function node { $global:LASTEXITCODE=1 }
     Reject {& $publish -All -Version docker-fail -ConfigPath $config -NonInteractive}
     $remainingBatches=@(Get-ChildItem -LiteralPath (Join-Path $fixture 'staging') -Directory -Filter 'batch-*')
-    Check ($remainingBatches.Count -eq 1 -and $remainingBatches[0].FullName -eq $failedBatch) 'Runtime preflight failure created unnecessary staging files'
+    Check ($remainingBatches.Count -eq 3) 'Runtime preflight failure created unnecessary staging files'
     function node {throw 'Version check should reject before assembly'}
     $duplicateError=$null
     try {& $publish -All -WithoutRuntime -Version all-v3 -ConfigPath $config -NonInteractive} catch {$duplicateError=$_.Exception.Message}
     Check ($duplicateError -eq 'Some applications could not be packaged. See the summary above; this batch is incomplete.') 'Cleaning staging must preserve the existing delivery version guard'
     Write-Output ("Publishing checks passed: "+$publishTestState.checks)
 } finally {
+    if($publishTestState.held){$publishTestState.held.Dispose()}
     Remove-Item Function:node -ErrorAction SilentlyContinue
     Set-Location -LiteralPath $root
     $resolved=[IO.Path]::GetFullPath($scratch)
