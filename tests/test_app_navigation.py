@@ -127,47 +127,70 @@ class AppNavigationTests(unittest.TestCase):
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
 
-    def test_embedded_display_uses_only_parent_account_without_windows(self):
-        requests = []
+    def test_embedded_admin_uses_verified_login_and_saves_with_only_parent_account(self):
+        self.verified = 'owner'
+        self.config['platform'].update(accessScope='verified-owner', canManageAccess=True)
+        self.config['groups'].clear()
+        requests, writes = [], []
+        state = dict(revision='first', admins=['owner'], members=[],
+                     apps=[dict(id='alpha', name='Alpha')])
+
         def registry(route):
-            headers = route.request.headers
-            account = headers.get('x-planhub-display')
-            requests.append((headers.get('x-planhub-login'), account))
-            if not headers.get('x-planhub-frame'):
-                return route.continue_()
-            if not account:
-                return route.fulfill(status=204, headers={'PlanHub-Frame': 'view'})
-            menu = json.loads(json.dumps(self.config))
-            menu['platform'].update(accessScope=account, canManageAccess=False)
-            menu['groups'][0]['apps'] = [app for app in menu['groups'][0]['apps'] if app['id'] == account]
-            route.fulfill(status=200, json=menu)
-        self.page.route('**/config/apps.json', registry)
-        self.page.goto(self.origin + '/alpha/')
-        self.page.evaluate("""() => {
-            const iframe = document.createElement('iframe');
-            iframe.id='embedded';
-            iframe.src='/#/home';
-            document.body.appendChild(iframe);
-        }""")
-        frame = self.page.frame_locator('#embedded')
-        frame.get_by_text('等待工号').wait_for()
-        def send(data):
-            self.page.evaluate('data => document.querySelector("#embedded").contentWindow.postMessage(data, location.origin)',data)
-        send({'account':'alpha'})
-        frame.locator('#app-nav a[href="#/app/alpha"]').wait_for()
-        self.assertTrue(frame.locator('#access-manage').is_hidden())
-        send({'account':r'DEPT\beta','roleCode':1,'roleName':'管理员'})
-        frame.locator('#app-nav a[href="#/app/beta"]').wait_for()
-        self.assertEqual(frame.locator('a[href="#/app/alpha"]').count(),0)
-        self.assertTrue(frame.locator('#access-manage').is_hidden())
-        self.assertEqual(self.page.frames[1].evaluate("window.planHubFrameAccount.current.roleCode"),'member')
-        send({'account':''})
+            requests.append(route.request.headers)
+            route.continue_()
+
+        def access(route):
+            if route.request.method == 'PUT':
+                writes.append(route.request.post_data_json)
+                state.update(revision='second', members=writes[-1]['members'])
+            route.fulfill(json=state)
+
+        page = self.page
+        page.set_default_timeout(6000)
+        page.route('**/config/apps.json', registry)
+        page.route('**/api/planhub/access', access)
+        # Real loopback document, distinct origin from the portal in its iframe.
+        page.goto(self.origin.replace('127.0.0.1', 'localhost') + '/alpha/')
+        page.evaluate('''url => {
+            const frame = document.createElement('iframe');
+            frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
+            frame.src = url;
+            document.body.replaceChildren(frame);
+        }''', self.origin + '/#/home')
+        frame = page.locator('iframe').element_handle().content_frame()
+
+        def send(account):
+            page.evaluate('''([account, origin]) => document.querySelector("iframe").contentWindow.postMessage(
+                {account}, origin)''', [account, self.origin])
+
+        frame.get_by_text('等待匹配的门户账号').wait_for()
+        manage = frame.get_by_role('button', name='权限管理')
+        self.assertTrue(manage.is_hidden())
+        send('owner')
+        manage.wait_for()
+        dialog = frame.get_by_role('dialog', name='权限管理')
+        search = dialog.get_by_role('searchbox')
+        for width, height in [(1440, 900), (390, 844)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            manage.click()
+            search.wait_for()
+            self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            if width == 1440:
+                search.fill('employee')
+                search.press('Enter')
+                dialog.get_by_label('Alpha').check()
+                frame.locator('#access-save').click()
+                dialog.wait_for(state='hidden')
+                self.assertEqual(writes[0]['members'], [{'account': 'employee', 'apps': ['alpha']}])
+        send('')
         frame.get_by_text('已退出登录').wait_for()
-        self.assertEqual(frame.locator('#app-nav a').count(),0)
-        self.assertEqual(requests, [(None,None),(None,'alpha'),(None,'beta')])
-        self.page.goto(self.origin + '/#/home')
-        self.page.wait_for_selector('#app-nav a')
-        self.assertEqual(requests[-1], ('windows',None))
+        self.assertTrue(dialog.is_hidden())
+        self.assertTrue(manage.is_hidden())
+        self.assertTrue(requests)
+        for headers in requests:
+            self.assertEqual(headers.get('x-planhub-login'), 'windows')
+            self.assertNotIn('x-planhub-display', headers)
+            self.assertNotIn('x-planhub-frame', headers)
 
     def test_direct_employee_reaches_children_without_a_parent_message(self):
         self.verified = 'employee7'

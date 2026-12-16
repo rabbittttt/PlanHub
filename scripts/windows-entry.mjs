@@ -84,7 +84,7 @@ export function windowsAuth(worker,origin,clock=Date.now){
     const cookies=cookieParts(request.headers.cookie);
     const sessionId=readCookie(cookies,sessionName);
     const session=sessions.get(sessionId);
-    // Only a top-level registry request explicitly asks to negotiate.
+    // Both layouts explicitly negotiate via fetch, never by navigating a frame.
     // This flag controls the browser prompt only. It never grants access.
     const login=request.method==='GET' && request.url==='/config/apps.json' &&
       request.headers['x-planhub-login']==='windows' &&

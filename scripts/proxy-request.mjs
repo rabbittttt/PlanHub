@@ -14,7 +14,7 @@ export function proxyRequest(request,response,app,upstreamPath,send) {
   // Keep public Host + Origin paired: the original application's same-origin check remains effective.
   for(const key of Object.keys(headers))if(key.startsWith('x-sop-')||key.startsWith('x-config-')||key.startsWith('x-planhub-')||key.startsWith('x-forwarded-')||key==='forwarded')delete headers[key];
   Object.assign(headers,app.headersForRequest?.(request)??{});
-  return forwardRequest(request,response,{hostname:target.hostname,port:target.port||80,path:upstreamPath,headers},send,request.filterProxyResponse);
+  return forwardRequest(request,response,{hostname:target.hostname,port:target.port||80,path:upstreamPath,headers},send);
 }
 
 // Older browsers without Navigation Timing responseStatus read our first metric.

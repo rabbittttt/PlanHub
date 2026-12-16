@@ -11,7 +11,7 @@ function portal(embedded, referrer=embedded ? 'https://outer.example' : '', ance
   window.parent = embedded ? {} : window;
   vm.runInNewContext(script, {window, Event, URL, location:{origin,ancestorOrigins:ancestors}, document:{referrer}});
   return {
-    configure: origin => window.planHubFrameAccount.configure(origin),
+    configure: (origin, verified) => window.planHubFrameAccount.configure(origin, verified),
     preview: () => window.planHubFrameAccount.useLocalPreview(),
     message(data, source=window.parent, origin=parentOrigin) {
       window.dispatchEvent(Object.assign(new Event('message'), {data, source, origin}));
@@ -42,6 +42,22 @@ test('a nested portal retains the immediate parent account until SOP loads or re
   assert.equal(app.read().account, 'alice');
   app.message({...alice,account:'bob'});
   assert.equal(app.read().account, 'bob');
+  app.message({account:''});
+  assert.equal(app.read().account, '');
+});
+
+test('an early parent account must match the verified employee and cannot supply an administrator role', () => {
+  const app = portal(true);
+  app.message({account:'DEPT\\OWNER'});
+  app.configure('https://outer.example', 'owner');
+  const identity = {account:'owner', roleCode:'member', roleName:'成员'};
+  assert.deepEqual(app.read(), identity);
+  app.message({account:'owner@dept.example', roleCode:'admin', roleName:'管理员'});
+  assert.deepEqual(app.read(), identity);
+  app.configure('https://outer.example', 'employee');
+  assert.equal(app.read().account, '');
+  app.message({account:'employee'});
+  assert.equal(app.read().account, 'employee');
   app.message({account:''});
   assert.equal(app.read().account, '');
 });
