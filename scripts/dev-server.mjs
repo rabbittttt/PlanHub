@@ -54,7 +54,7 @@ export function drainServer(server, {timeoutMs=30000, onTimeout=()=>console.warn
 /** Actor selection belongs to the launcher. The preview UI flag never grants access. */
 export function createServer({
   root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null,
-  runtime = null, appAccess = null, resolveActor = null, accountParentOrigin = null, localPreview = false
+  runtime = null, appAccess = null, resolveActor = null, accountParentOrigin = null, localPreview = false, splitPreview = false
 } = {}) {
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
   return http.createServer(async (request, response) => {
@@ -84,7 +84,8 @@ export function createServer({
       return send(403, JSON.stringify({error:'无权管理应用权限'}), {'Content-Type':'application/json; charset=utf-8'});
     }
     if (pathname === '/config/apps.json') {
-      if (localPreview) headers['PlanHub-Local-Preview'] = '1';
+      if (splitPreview && request.portalActor !== 'local-debug') headers['PlanHub-Account'] = request.portalActor;
+      else if (localPreview) headers['PlanHub-Local-Preview'] = '1';
       if (accountParentOrigin) headers['PlanHub-Account-Parent-Origin'] = accountParentOrigin;
     }
     if (handlePortalControl(request, response, runtime, pathname)) return;

@@ -41,6 +41,11 @@ async function release(root,id,files,type='static'){
 }
 async function listen(server,port=0){await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});return server.address().port;}
 async function close(server){if(server?.listening){server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));}}
+async function browserOrigin(root){
+  const {debugPort}=await readJson(path.join(root,'native-ports.json'));
+  assert.ok(debugPort>1023&&debugPort!==PORT);
+  return 'http://127.0.0.1:'+debugPort;
+}
 async function unusedPort(){const server=net.createServer(),port=await listen(server);await close(server);return port;}
 async function removeTemporary(directory,prefix){
   const resolved=await realpath(directory),temporary=await realpath(os.tmpdir());
@@ -99,9 +104,9 @@ test('direct local services read changing shared files and preserve external con
     assert.ok(args.includes(path.join(f.runtimeRoot,'shared/车型配置')));
     return spawnService(process.execPath,[f.fake,args[args.indexOf('--port')+1],input],options);
   },serviceTimeoutMs:5000});
-  assert.equal((await (await fetch(ORIGIN+'/vehicle-config/input')).json()).value,'before');
+  assert.equal((await (await fetch(await browserOrigin(f.runtimeRoot)+'/vehicle-config/input')).json()).value,'before');
   await put(input,'after');
-  assert.equal((await (await fetch(ORIGIN+'/vehicle-config/input')).json()).value,'after');
+  assert.equal((await (await fetch(await browserOrigin(f.runtimeRoot)+'/vehicle-config/input')).json()).value,'after');
   await stopNativePreview(f.runtimeRoot);
   assert.deepEqual(await readFile(path.join(f.runtimeRoot,'config.json')),before);
   assert.equal(await readFile(saved,'utf8'),'persistent');
@@ -129,7 +134,7 @@ test('direct switch keeps an active delivery through validation and confirms the
   await put(path.join(newer,'releases/planhub/payload/index.html'),'new home');
   await assert.rejects(launch(newer),/damaged/);
   assert.equal((await probePortal(PORT)).instanceId,old.instanceId);
-  assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
+  assert.match(await (await fetch(await browserOrigin(live))).text(),/Fixture portal/);
   assert.deepEqual(await readFile(path.join(live,'native-preview.json')),settingsBefore);
   const releaseFile=path.join(newer,'releases/planhub/app-release.json'),releaseInfo=await readJson(releaseFile);
   releaseInfo.version='fixture-v2';
@@ -139,7 +144,7 @@ test('direct switch keeps an active delivery through validation and confirms the
   await put(path.join(newer,'delivery.json'),{...f.manifest,versions:{planhub:'fixture-v2'},files});
   const next=await launch(newer);
   assert.notEqual(next.instanceId,old.instanceId);
-  assert.equal(await (await fetch(ORIGIN)).text(),'new home');
+  assert.equal(await (await fetch(await browserOrigin(live))).text(),'new home');
   const receipt=await readJson(path.join(live,'native-direct.json'));
   assert.ok(receipt.switchSeconds>0);
   await launch(newer);
@@ -201,7 +206,7 @@ test('direct switch verifies the selected rules database before releasing the pr
     const current=await probePortal(PORT);
     assert.equal(current.pid,before.pid);assert.equal(current.instanceId,before.instanceId);
     assert.deepEqual(await readRecords(),original);
-    assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
+    assert.match(await (await fetch(await browserOrigin(live))).text(),/Fixture portal/);
   }
   await assert.rejects(access(db('missing')),{code:'ENOENT'});
   await stopNativePreview(live);
@@ -423,18 +428,18 @@ test('live batch drains selected requests, preserves the other child PID and rec
     const candidate=await loadNativePlan(directory,live,{probe:async()=>{}});
     return requestPortalUpdate(live,await probePortal(PORT),path.basename(directory),candidate.configId);
   };
-  const read=async id=>(await fetch(ORIGIN+'/'+id+'/')).text();
+  const read=async id=>(await fetch(await browserOrigin(live)+'/'+id+'/')).text();
   assert.equal((await fetch(ORIGIN+'/api/portal/update-applications',{method:'POST',body:'{}'})).status,403);
   await assert.rejects(requestPortalUpdate(live,initial,'../outside',initial.configId),/不匹配/);
-  const save=await fetch(ORIGIN+'/leads/save',{method:'POST',body:'draft'});
+  const save=await fetch(await browserOrigin(live)+'/leads/save',{method:'POST',body:'draft'});
   const switching=update(next);
   try{
     for(let i=0;i<250;i++){
-      const response=await fetch(ORIGIN+'/leads/');await response.text();
+      const response=await fetch(await browserOrigin(live)+'/leads/');await response.text();
       if(response.status===503)break;
       await new Promise(resolve=>setTimeout(resolve,20));
     }
-    assert.equal((await fetch(ORIGIN+'/leads/')).status,503);
+    assert.equal((await fetch(await browserOrigin(live)+'/leads/')).status,503);
     assert.equal(await read('other'),'planhub-001');
     assert.deepEqual((await readJson(ports)).processes,before.processes);
   }finally{await put(gate,'finish');await switching;}
@@ -508,8 +513,8 @@ test('successive selective switches retain each last confirmed release and prefl
   const changed=await launch(child);
   assert.equal(changed.instanceId,original.instanceId);
   assert.deepEqual(changed.updatedApplications,['leads']);
-  assert.match(await (await fetch(ORIGIN)).text(),/Fixture portal/);
-  assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');
+  assert.match(await (await fetch(await browserOrigin(live))).text(),/Fixture portal/);
+  assert.equal(await (await fetch(await browserOrigin(live)+'/leads/')).text(),'child v2');
   const first=await readJson(marker);
   assert.deepEqual(first.versions,{planhub:'fixture-v1',leads:'planhub-002'});
   const previousFile=path.join(child,'releases/leads/payload/index.html');
@@ -521,8 +526,8 @@ test('successive selective switches retain each last confirmed release and prefl
   const current=await launch(portal);
   assert.notEqual(current.instanceId,original.instanceId);
   assert.equal((await launch(portal)).instanceId,current.instanceId);
-  assert.equal(await (await fetch(ORIGIN)).text(),'home v3');
-  assert.equal(await (await fetch(ORIGIN+'/leads/')).text(),'child v2');
+  assert.equal(await (await fetch(await browserOrigin(live))).text(),'home v3');
+  assert.equal(await (await fetch(await browserOrigin(live)+'/leads/')).text(),'child v2');
   const receipt=await readJson(marker);
   assert.deepEqual(receipt.versions,{planhub:'planhub-003',leads:'planhub-002'});
   assert.equal(receipt.releaseSources.leads.directory,child);

@@ -49,7 +49,7 @@ function deliverFrameAccount(entry) {
   }
 }
 window.addEventListener('planhub-account-change', () => {
-  const account = window.planHubFrameAccount.current?.account ?? null;
+  const account = window.planHubFrameAccount.reportedAccount;
   // The first parent message can arrive after boot. Only a switch or sign-out
   // invalidates the current session. The server alone decides the new scope.
   const changed = scoped && account !== previousAccount && (previousAccount !== undefined || !account);
@@ -469,6 +469,15 @@ async function readRegistry(signal) {
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
     if (signal.aborted) return false;
+    const verified = response.headers.get('PlanHub-Account');
+    window.planHubFrameAccount.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
+    if (verified && window.parent !== window && !window.planHubFrameAccount.current) {
+      scoped = true;
+      previousAccount = window.planHubFrameAccount.reportedAccount;
+      clearWorkspace();
+      $('boot-state').replaceChildren(element('p', '', '等待匹配的门户账号'));
+      return false;
+    }
     if (config && next.platform.accessScope === config.platform.accessScope) {
       if ($('boot-state').hidden) return true;
       $('app-nav').hidden = false;
@@ -478,7 +487,6 @@ async function readRegistry(signal) {
       return false;
     }
     if (config) clearWorkspace();
-    window.planHubFrameAccount.configure(response.headers.get('PlanHub-Account-Parent-Origin'));
     if (response.headers.get('PlanHub-Local-Preview') === '1') window.planHubFrameAccount.useLocalPreview();
     scoped = Boolean(next.platform.accessScope);
     if (scoped && previousAccount === null) {
@@ -486,7 +494,7 @@ async function readRegistry(signal) {
       return false;
     }
     config = next;
-    previousAccount = window.planHubFrameAccount.current?.account;
+    previousAccount = window.planHubFrameAccount.reportedAccount ?? undefined;
     const brand = sidebar.querySelector('.brand');
     brand.setAttribute('aria-label', config.platform.name);
     brand.title = config.platform.name;

@@ -63,7 +63,12 @@ function Native([string]$Mode,[string]$Runtime,[string]$UserName){
 }
 function Open-ReadyPreview {
     $version=(Get-FileHash -LiteralPath (Join-Path $package 'delivery.json') -Algorithm SHA256).Hash.Substring(0,16).ToLowerInvariant()
-    $url='http://127.0.0.1:4173/?preview='+$version
+    $browserPort=4173
+    if(-not $Snapshot){
+        $browserPort=[int](Read-Json (Join-Path $source 'native-ports.json')).debugPort
+        if($browserPort -lt 1024 -or $browserPort -gt 65535 -or $browserPort -eq 4173){throw 'Missing local management listener. Stop the old preview and start the updated delivery.'}
+    }
+    $url='http://127.0.0.1:'+$browserPort+'/?preview='+$version
     Write-Host ('当前试运行包：'+(Split-Path -Leaf $package))
     Write-Host $url
     if($OpenBrowser){

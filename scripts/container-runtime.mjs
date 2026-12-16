@@ -115,7 +115,7 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   }
   const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
   return createServer({
-    root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,
+    root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,splitPreview:config.preview?.mode==='direct',
     resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
   });
 }

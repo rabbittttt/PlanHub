@@ -83,7 +83,11 @@ async function readUpdate(request) {
 export function createAccessManager(config, bindings, payload, database, {development = false} = {}) {
   const filename = path.join(database, 'planhub', development ? 'access.local.json' : 'access.json');
   const saved = readSaved(filename);
-  if (saved === null && !config.accessAdmins?.length) {
+  // Only the native launcher's separate loopback listener can supply this actor.
+  const direct = config.preview?.mode === 'direct';
+  const debug = 'local-debug';
+  const withLocalAdmin = admins => direct ? [...admins.filter(a => a.toLowerCase() !== debug), debug] : admins;
+  if (!direct && saved === null && !config.accessAdmins?.length) {
     return compileAppAccess(config, bindings);
   }
   const registry = JSON.parse(readFileSync(path.join(payload, 'config/apps.json'), 'utf8').replace(/^\uFEFF/, ''));
@@ -96,11 +100,13 @@ export function createAccessManager(config, bindings, payload, database, {develo
   let savedAdmins = saved?.admins;
   const bootstrap = [...new Map((config.accessAdmins ?? []).map(name => [name.toLowerCase(),name])).values()];
   const compile = (members, admins) => compileAppAccess({
-    ...config, accessAdmins:admins ?? bootstrap, appAccess:rulesFromMembers(members, allowedIds)
+    ...config, accessAdmins:withLocalAdmin(admins ?? bootstrap), appAccess:rulesFromMembers(members, allowedIds)
   }, bindings);
   // Validate stored rows before filtering retired applications. Only new edits
   // require every application to be in this particular release.
-  const initial = compileAppAccess(saved === null ? config : {...config, accessAdmins:savedAdmins ?? bootstrap, appAccess:rulesFromMembers(saved.members)});
+  const seed = direct && !Object.hasOwn(config, 'appAccess') && !bootstrap.length && apps.length
+    ? {...config, appAccess:[{accounts:[debug], apps:[...allowedIds]}]} : config;
+  const initial = compileAppAccess(saved === null ? {...seed, accessAdmins:withLocalAdmin(bootstrap)} : {...config, accessAdmins:savedAdmins ?? bootstrap, appAccess:rulesFromMembers(saved.members)});
   const active = initial.members().map(({account, apps}) => ({
     account, apps:apps.filter(id => allowedIds.has(id))
   })).filter(member => member.apps.length);
@@ -117,8 +123,8 @@ export function createAccessManager(config, bindings, payload, database, {develo
         'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'});
       response.end(JSON.stringify(data));
     };
-    const listing = () => send(200, {revision, apps, admins:savedAdmins ?? bootstrap, members:policy.members(),
-      ...(development && {protectedAdmin:actor})});
+    const listing = () => send(200, {revision, apps, admins:withLocalAdmin(savedAdmins ?? bootstrap), members:policy.members(),
+      ...((development || direct) && {protectedAdmin:direct ? debug : actor})});
     if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
     // The development listener validates both the loopback peer and Host before routing.
     const origin = development ? 'http://' + request.headers.host.toLowerCase() : config.publicOrigin;
@@ -144,6 +150,10 @@ export function createAccessManager(config, bindings, payload, database, {develo
       nextAdmins = Object.hasOwn(update,'admins') ? update.admins : savedAdmins;
       if (nextAdmins !== undefined && !validAdmins(nextAdmins)) {
         return send(400, {error:'至少保留一名管理员，账号格式须有效且不能重复'});
+      }
+      if (direct && Object.hasOwn(update,'admins')) {
+        nextAdmins = nextAdmins.filter(a => a.toLowerCase() !== debug);
+        if (!nextAdmins.length) return send(400, {error:'请至少保留一名真实账号管理员'});
       }
       next = compile(update.members, nextAdmins);
       if (development && !next.canManage(actor)) return send(400, {error:'不能移除本机调试管理员'});

@@ -29,6 +29,7 @@ if(args[0]==='switch'){
   const delivery=args[args.indexOf('--package')+1],user=args[args.indexOf('--user')+1];
   if(!args.includes('--package')||!args.includes('--user')||!user)throw new Error('The switch command requires a delivery and Windows identity.');
   const manifest=JSON.parse(fs.readFileSync(path.join(delivery,'delivery.json'),'utf8'));
+  fs.writeFileSync(path.join(runtime,'native-ports.json'),JSON.stringify({debugPort:51234}));
   fs.writeFileSync(path.join(runtime,'native-preview.json'),JSON.stringify({preview:{mode:'direct',user}}));
   fs.writeFileSync(path.join(runtime,'native-direct.json'),JSON.stringify({
     schemaVersion:1,mayBeRunning:true,packageDirectory:delivery,versions:manifest.versions,confirmedAt:new Date().toISOString()
@@ -61,7 +62,7 @@ try{
     $originalConfig=(Get-FileHash -LiteralPath (Join-Path $source 'config.json')).Hash
     & $entry -Action Start -OpenBrowser
     $v1Hash=(Get-FileHash -LiteralPath (Join-Path $package 'delivery.json')).Hash.Substring(0,16).ToLowerInvariant()
-    Check ($opened.Count -eq 1 -and $opened[0] -ceq "http://127.0.0.1:4173/?preview=$v1Hash") 'Browser must open the confirmed first delivery'
+    Check ($opened.Count -eq 1 -and $opened[0] -ceq "http://127.0.0.1:51234/?preview=$v1Hash") 'Browser must open the confirmed first delivery'
     Check ((Read (Join-Path $source 'native-preview.json')).preview.mode -eq 'direct') 'Default startup must use direct persistent data'
     Check (-not(Test-Path -LiteralPath (Join-Path $scratch 'planhub-preview'))) 'Direct startup must not create a snapshot'
     Check ((Get-FileHash -LiteralPath (Join-Path $source 'config.json')).Hash -eq $originalConfig) 'Direct startup changed source configuration'
@@ -91,7 +92,7 @@ try{
     Remove-Item -LiteralPath (Join-Path $source 'fixture-fail.json')
     & $updateEntry -Action Start -OpenBrowser
     $v2Hash=(Get-FileHash -LiteralPath (Join-Path $directUpdate 'delivery.json')).Hash.Substring(0,16).ToLowerInvariant()
-    Check ($opened.Count -eq 2 -and $opened[1] -ceq "http://127.0.0.1:4173/?preview=$v2Hash" -and $opened[0] -cne $opened[1]) 'The new browser entry must identify the entire delivery even when only a child version changed'
+    Check ($opened.Count -eq 2 -and $opened[1] -ceq "http://127.0.0.1:51234/?preview=$v2Hash" -and $opened[0] -cne $opened[1]) 'The new browser entry must identify the entire delivery even when only a child version changed'
     $active=Read $directMarker
     Check ($active.packageDirectory -ceq $directUpdate -and $active.versions.sop -ceq 'fixture-v2') 'The verified update did not record the new package'
     Check (((Get-Content -LiteralPath $callsFile) -join ',') -ceq 'switch,switch') 'PowerShell stopped the active dashboard before delegating the version switch'

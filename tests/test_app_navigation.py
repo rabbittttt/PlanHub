@@ -86,6 +86,8 @@ class AppNavigationTests(unittest.TestCase):
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
+                if path == '/config/apps.json' and getattr(owner, 'verified', None):
+                    self.send_header('PlanHub-Account', owner.verified)
                 if path == '/config/apps.json' and owner.local_preview:
                     self.send_header('PlanHub-Local-Preview', '1')
                 self.end_headers()
@@ -124,6 +126,37 @@ class AppNavigationTests(unittest.TestCase):
 
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
+
+    def test_embedded_preview_requires_matching_employee_and_refreshes_on_switch(self):
+        self.verified = 'owner'
+        self.config['platform'].update(accessScope='a'*64, canManageAccess=True)
+        self.page.evaluate('''() => {
+            const frame=document.createElement('iframe');
+            frame.id='nested';
+            frame.src='/#/home';
+            document.body.append(frame);
+        }''')
+        frame = self.page.locator('#nested').element_handle().content_frame()
+        self.page.set_default_timeout(5000)
+        button = frame.locator('#access-manage')
+        frame.get_by_text('等待匹配的门户账号').wait_for()
+        self.assertTrue(button.is_hidden())
+        def send(account):
+            self.page.evaluate('''account => document.querySelector('#nested').contentWindow.postMessage(
+                {account,roleCode:1,roleName:'管理员'},location.origin)''', account)
+        send('DEPT\\OWNER')
+        button.wait_for()
+        send('member')
+        frame.get_by_text('等待匹配的门户账号').wait_for()
+        self.assertTrue(button.is_hidden())
+        self.verified = 'member'
+        self.config['platform'].update(accessScope='b'*64, canManageAccess=False)
+        send('member@dept.example')
+        frame.locator('#app-nav a').first.wait_for()
+        self.assertTrue(button.is_hidden())
+        send('')
+        frame.get_by_text('已退出登录').wait_for()
+        self.assertEqual(frame.locator('#app-nav a').count(), 0)
 
     def test_admin_can_grant_revoke_and_reload_stale_changes(self):
         page = self.page

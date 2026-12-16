@@ -4,8 +4,16 @@ window.planHubFrameAccount = (() => {
   let configured = false;
   let extraOrigin = null;
   let pending = null;
+  let verifiedAccount = null, reported = null;
+  function match(value) {
+    if (!verifiedAccount || !value) return value;
+    const employee = value.account.split('\\').at(-1).split('@')[0];
+    return employee.toLowerCase() === verifiedAccount.toLowerCase()
+      ? {...value, account:verifiedAccount} : null;
+  }
   function update(value) {
-    identity = value;
+    reported = value;
+    identity = match(value);
     window.dispatchEvent(new Event('planhub-account-change'));
   }
   window.addEventListener('message', event => {
@@ -24,7 +32,9 @@ window.planHubFrameAccount = (() => {
     else update(value);
   });
   return {
-    configure(origin) {
+    configure(origin, verified) {
+      verifiedAccount = verified || null;
+      identity = match(reported);
       if (configured) return;
       configured = true;
       extraOrigin = origin;
@@ -40,6 +50,7 @@ window.planHubFrameAccount = (() => {
     useLocalPreview() {
       if (window.parent === window) update({account:'local-debug', roleCode:'debug', roleName:'本地调试'});
     },
+    get reportedAccount() { return reported?.account ?? null; },
     get current() { return identity && {...identity}; },
     send(frame) {
       frame.postMessage(identity || {account:'', roleCode:'', roleName:''}, location.origin);

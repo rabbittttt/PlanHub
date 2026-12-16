@@ -4,7 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,mkdir,readFile} from 'node:fs/promises';
 import {createContainerPortal,validateRuntime} from '../scripts/container-runtime.mjs';
 import {LOCAL_PREVIEW_ORIGIN,validatePreviewConfig,startLocalPreviewPortal} from '../scripts/local-preview-gateway.mjs';
 
@@ -31,7 +31,12 @@ async function fixture(t,config=configuration()){
   });
   const backend=await listen(upstream);t.after(()=>close(upstream));
   const bindings={planhub:{port:4173},'vehicle-config':{port:backend,stripPrefix:true},sop:{port:backend}};
-  const authenticated=createContainerPortal(directory,bindings,config);
+  if(config.preview.mode==='direct'){
+    await mkdir(path.join(directory,'config'));
+    const apps=['sop','vehicle-config'].map(id=>({id,name:id,enabled:true,status:'ready'}));
+    await writeFile(path.join(directory,'config/apps.json'),JSON.stringify({platform:{defaultApp:'home'},groups:[{apps}]}));
+  }
+  const authenticated=createContainerPortal(directory,bindings,config,{root:directory});
   const gateway=await startLocalPreviewPortal(authenticated,config,{host:'127.0.0.1',port:0});t.after(()=>close(gateway));
   return {gateway,authenticated,port:gateway.address().port,calls,directory,config};
 }
@@ -136,4 +141,43 @@ test('closing preview closes its private authenticated listener; failed outer st
   assert.equal(portal.address(),null);
   const closed=await new Promise(resolve=>{const socket=net.connect({host:'127.0.0.1',port:inner});socket.once('error',()=>resolve(true));socket.once('connect',()=>{socket.destroy();resolve(false);});});
   assert.equal(closed,true,'Private listener remained open');
+});
+
+test('native management stays on its own listener and the embedded portal requires an authenticated employee',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  config.previewGatewayOrigin='https://workbench.internal';
+  config.accessAdmins=['owner'];
+  config.appAccess=[{accounts:['member','owner','local-debug'],apps:['sop','vehicle-config']}];
+  const {port,gateway,calls,directory}=await fixture(t,config);
+  const admin='/api/planhub/access', menu='/config/apps.json';
+  const local='http://127.0.0.1:'+gateway.debugPort;
+  const headers={Host:'workbench.internal','X-PlanHub-User':'DEPT\\owner','X-PlanHub-Key':config.proxySecret};
+  const get=(url,extra={})=>request(port,{url,headers:{...headers,...extra}});
+  const localMenu=await fetch(local+menu);
+  assert.equal(localMenu.headers.get('PlanHub-Local-Preview'),'1');
+  assert.equal((await localMenu.json()).platform.canManageAccess,true);
+  const state=await (await fetch(local+admin)).json();
+  assert.equal(state.protectedAdmin,'local-debug');
+  assert.equal((await fetch(local+'/sop/',{headers:{'Sec-Fetch-Dest':'iframe'}})).status,200);
+  assert.equal(calls.at(-1).headers['x-sop-admin'],'1');
+  assert.equal((await request(port,{url:admin})).status,403);
+  assert.equal((await get(admin,{'X-PlanHub-Key':'incorrect'})).status,403);
+  assert.equal((await get(admin,{'X-PlanHub-User':'DEPT\\LOCAL-DEBUG'})).status,403);
+  assert.equal((await get(admin,{'X-PlanHub-User':'member'})).status,403);
+  const result=await get(menu);
+  assert.equal(result.headers['planhub-account'],'owner');
+  assert.equal(result.headers['planhub-local-preview'],undefined);
+  assert.equal(JSON.parse(result.body).platform.canManageAccess,true);
+  assert.equal((await get('/sop/',{'Sop-Frame-Identity':encodeURIComponent(JSON.stringify({account:'other'}))})).status,403);
+  assert.equal((await get('/vehicle-config/',{'X-PlanHub-User':'member@dept.example'})).status,200);
+  assert.equal(calls.at(-1).headers['x-config-user'],'member');
+  assert.equal(calls.at(-1).headers['x-config-admin'],'0');
+  const update=await fetch(local+admin,{method:'PUT',headers:{Origin:local,'Content-Type':'application/json'},
+    body:JSON.stringify({revision:state.revision,members:state.members,admins:['member','local-debug']})});
+  assert.equal(update.status,200);
+  assert.deepEqual(JSON.parse(await readFile(path.join(directory,'data/planhub/access.json'),'utf8')).admins,['member']);
+  assert.equal((await get(admin)).status,403);
+  assert.equal((await get(admin,{'X-PlanHub-User':'member'})).status,200);
+  assert.equal((await fetch(local+admin)).status,200);
 });

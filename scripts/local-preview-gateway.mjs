@@ -1,5 +1,6 @@
 // Portal-owned loopback preview bridge. The authenticated portal stays intact.
 import http from 'node:http';
+import {timingSafeEqual} from 'node:crypto';
 import {headersWithoutHop,forwardRequest} from './proxy-request.mjs';
 
 export const LOCAL_PREVIEW_PORT=4173;
@@ -13,6 +14,11 @@ export function validatePreviewConfig(config,{allowLegacy=false}={}){
   if(typeof preview.user!=='string'||preview.user.length>100||!/^([A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(preview.user))throw new Error('Local preview requires the launching Windows account or its SID identity.');
   if(typeof preview.sourceDirectory!=='string'||!preview.sourceDirectory.trim()||/[\x00-\x1f\x7f]/.test(preview.sourceDirectory)||typeof preview.createdAt!=='string'||!Number.isFinite(Date.parse(preview.createdAt)))throw new Error('Local preview requires snapshot source metadata.');
   if(typeof config.proxySecret!=='string'||!/^[A-Za-z0-9_-]{32,}$/.test(config.proxySecret))throw new Error('Local preview requires its own server-side proxy secret.');
+  if(config.previewGatewayOrigin!=null){
+    const url=new URL(config.previewGatewayOrigin);
+    if(!['http:','https:'].includes(url.protocol)||url.origin!==config.previewGatewayOrigin||url.origin===LOCAL_PREVIEW_ORIGIN)
+      throw new Error('previewGatewayOrigin must be the exact external workbench origin.');
+  }
   return preview;
 }
 
@@ -31,7 +37,27 @@ function permitted(request,config){
   return typeof request.url==='string'&&request.url.startsWith('/')&&!request.url.startsWith('//');
 }
 
-export function createLocalPreviewGateway({config,targetPort,allowControl=false}){
+// Same employee comparison as SOP. Verify the existing gateway credential before using
+// the authenticated principal. Never accept an account from a frame as proof.
+function gatewayEmployee(request,config){
+  if(!config.previewGatewayOrigin||request.socket.remoteAddress!=='127.0.0.1')return null;
+  const headers=request.headersDistinct;
+  const keys=headers['x-planhub-key'];
+  if(keys?.length!==1)return null;
+  const actual=Buffer.from(keys[0]), expected=Buffer.from(config.proxySecret);
+  if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return null;
+  if(headers['x-planhub-user']?.length!==1||headers.host?.length!==1||
+     headers.origin?.length>1||headers['sec-fetch-site']?.length>1)return null;
+  if(headers.host[0]!==new URL(config.previewGatewayOrigin).host)return null;
+  if(headers.origin && headers.origin[0]!==config.previewGatewayOrigin)return null;
+  if(!['GET','HEAD'].includes(request.method)&&!headers.origin)return null;
+  const login=headers['x-planhub-user'][0];
+  if(login.length>100||!/^(?:[a-z0-9_.-]+\\[a-z0-9_.-]+|[a-z0-9_.+-]+@[a-z0-9_.-]+|[a-z0-9_.-]+)$/i.test(login))return null;
+  const employee=login.split('\\').at(-1).split('@')[0];
+  return /^([a-z0-9][a-z0-9_.-]*)$/i.test(employee)&&employee.toLowerCase()!=='local-debug'?employee:null;
+}
+
+export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false}){
   const preview=validatePreviewConfig(config);
   if(!Number.isInteger(targetPort)||targetPort<1||targetPort>65535)throw new Error('Invalid authenticated preview portal port.');
   const active=new Set();
@@ -41,11 +67,35 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false}
       response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
       response.end(request.method==='HEAD'?undefined:message);
     };
-    if(!permitted(request,config)){request.resume();send(403,'Use the local preview address on this computer.');return;}
-    const headers=withoutTransportIdentity(request.headers,{allowControl});
+    const direct=preview.mode==='direct';
+    const control=allowControl&&['/api/portal/health','/api/portal/stop','/api/portal/update-applications'].includes(request.url);
+    let actor=preview.user;
+    if(debug){
+      const publicOrigin='http://127.0.0.1:'+request.socket.localPort;
+      if(!direct||request.socket.remoteAddress!=='127.0.0.1'||!permitted(request,{publicOrigin}))actor=null;
+      else actor='local-debug';
+    }else if(direct&&!control){
+      actor=gatewayEmployee(request,config);
+    }else if(!permitted(request,config))actor=null;
+    if(!actor){
+      request.resume();
+      send(403,direct?'请从 B 机 preview.cmd 打开的本机入口或已认证工作台进入。':'Use the local preview address on this computer.');
+      return;
+    }
+    const headers=withoutTransportIdentity(request.headers,{allowControl:control});
+    if(direct&&!control){
+      if(headers.origin)headers.origin=config.publicOrigin;
+      if(headers['sop-frame-identity']){
+        try{
+          const frame=JSON.parse(decodeURIComponent(headers['sop-frame-identity']));
+          if(headers['sop-frame-identity'].length>4096||typeof frame.account!=='string'||
+             frame.account.toLowerCase()!==actor.toLowerCase())throw new Error();
+        }catch{request.resume();send(403,'Account mismatch');return;}
+      }
+    }
     headers.host=new URL(config.publicOrigin).host;
     headers['x-planhub-key']=config.proxySecret;
-    headers['x-planhub-user']=preview.user;
+    headers['x-planhub-user']=actor;
     const upstream=forwardRequest(request,response,{hostname:'127.0.0.1',port:targetPort,path:request.url,headers},send,withoutTransportIdentity);
     active.add(upstream);upstream.once('close',()=>active.delete(upstream));
   });
@@ -61,10 +111,21 @@ export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0
   validatePreviewConfig(config);
   await listen(portal,0,'127.0.0.1');
   const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl});
-  const stopPortal=()=>{portal.close();portal.closeAllConnections?.();};
+  const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
+  const stopPortal=()=>{
+    if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}
+    else {portal.close();portal.closeAllConnections?.();}
+  };
   server.once('close',stopPortal);
-  portal.once('close',()=>{server.close();server.closeAllConnections?.();});
+  portal.once('close',()=>{
+    if(debug?.listening){debug.close();debug.closeAllConnections();}
+    server.close();server.closeAllConnections?.();
+  });
   try{
+    if(debug){
+      await listen(debug,0,'127.0.0.1');
+      server.debugPort=debug.address().port;
+    }
     await listen(server,port,host);
     // This is a server-side diagnostic handle, never serialized to a browser.
     server.authenticatedPortal=portal;

@@ -139,6 +139,7 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
   console.log('本次选用的 Windows 运行环境：'+windowsRuntime.directory);
   console.log('发布包校验通过。正在核对运行目录和配置：'+runtimeRoot);
   await noTreeLinks(runtimeRoot);
+  let gatewayOrigin;
   const configFile=path.join(runtimeRoot,direct?'native-preview.json':'config.json');await noPreviewLinks(configFile);
   const config=validateRuntime(directConfig??await readJson(configFile));
   loadPortalAccess(delivery.releases.planhub.payload,delivery.bindings,config,runtimeRoot);
@@ -146,6 +147,10 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
   if(direct){
     if(config.preview.mode!=='direct'||path.resolve(config.preview.sourceDirectory)!==runtimeRoot)throw new Error('Invalid direct runtime identity.');
     const sourceFile=path.join(runtimeRoot,'config.json'),source=await readJson(sourceFile);
+    if(source.publicOrigin && source.publicOrigin!==LOCAL_PREVIEW_ORIGIN && !source.publicOrigin.endsWith('.invalid')){
+      gatewayOrigin=source.publicOrigin;
+      validateRuntime({...config,previewGatewayOrigin:gatewayOrigin});
+    }
     const expected={...source,publicOrigin:LOCAL_PREVIEW_ORIGIN,listenAddress:'127.0.0.1',port:PORT,preview:config.preview};
     if(config.preview.sourceConfigHash!==(await hashFile(sourceFile)).toUpperCase()||JSON.stringify(Object.entries(expected).sort())!==JSON.stringify(Object.entries(config).sort()))throw new Error('Runtime configuration changed. Stop and restart preview.cmd.');
     for(const [name,field] of [['deployment-active.json','mayBeRunning'],['deployment-state.json','running']]){
@@ -161,7 +166,7 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
     bindings[id]={...binding};
   }
   const source=path.resolve(config.preview.sourceDirectory);await noPreviewLinks(source);
-  const plan={...delivery,packageRoot,runtimeRoot,config,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
+  const plan={...delivery,packageRoot,runtimeRoot,config,gatewayOrigin,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
   return {...plan,configId:previewConfigId(plan)};
 }
 async function existing(plan,expectedIdentity){
@@ -462,8 +467,12 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     await saveRuntimeJson(portFile,portRecord);
     const portal=createContainerPortal(plan.releases.planhub.payload,allocation.bindings,plan.config,{root:plan.runtimeRoot,runtime});
     await registerPortal(plan.runtimeRoot,runtime);
-    server=await startLocalPreviewPortal(portal,plan.config,{port:plan.port,host:'127.0.0.1',allowControl:true});
+    server=await startLocalPreviewPortal(portal,{...plan.config,previewGatewayOrigin:plan.gatewayOrigin},{port:plan.port,host:'127.0.0.1',allowControl:true});
     server.runtime=runtime;
+    if(server.debugPort){
+      portRecord.debugPort=server.debugPort;
+      await saveRuntimeJson(portFile,portRecord);
+    }
     server.once('close',finalize);
     process.once('SIGINT',stop);process.once('SIGTERM',stop);
     if([...children.values()].some(child=>child.exitCode!==null||child.signalCode!==null)||!await existing(plan,runtime.identity)){
@@ -474,7 +483,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
 }
 export async function startNativePreview(packageRoot,runtimeRoot,{settleMs=3000,timeoutMs=600000}={}){
   const plan=await loadNativePlan(packageRoot,runtimeRoot);
-  if(await existing(plan)){console.log('Local preview is already running: '+LOCAL_PREVIEW_ORIGIN+'/');return {reused:true,port:plan.port};}
+  if(await existing(plan)){console.log('Local preview is already running.');return {reused:true,port:plan.port};}
   return launchPreparedPreview(plan,{settleMs,timeoutMs});
 }
 async function launchPreparedPreview(plan,{settleMs=3000,timeoutMs=600000}={}){
@@ -506,7 +515,8 @@ async function launchPreparedPreview(plan,{settleMs=3000,timeoutMs=600000}={}){
     }while(Date.now()<end);
     if(!await existing(plan,current))throw new Error('The preview stopped during its final service health checks.');
     if(child.connected)child.disconnect();child.unref();
-    console.log('Local preview: '+LOCAL_PREVIEW_ORIGIN+'/');console.log('Data and logs: '+plan.runtimeRoot);
+    if(plan.config.preview.mode!=='direct')console.log('Local preview: '+LOCAL_PREVIEW_ORIGIN+'/');
+    console.log('Data and logs: '+plan.runtimeRoot);
     return {reused:false,port:plan.port};
   }catch(error){
     const stopped=stopService(child);
