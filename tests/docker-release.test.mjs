@@ -323,6 +323,29 @@ test('authenticated gateway forwards verified per-request identity; forged heade
   await checkService('planhub',{port,healthPath:'/',type:'static'},config);
 });
 
+test('forecast receives only its own credential and the verified administrator',async t=>{
+  const base=await temporary(t),id='forecast';
+  await mkdir(path.join(base,'config'));
+  await json(path.join(base,'config/apps.json'),{groups:[{apps:[{id,enabled:true}]}]});
+  const seen=[];
+  const port=await listen(t,http.createServer((req,res)=>{
+    seen.push([req.headers['x-planhub-forecast-admin'],req.headers['x-planhub-forecast-key']]);
+    res.end('ok');
+  }));
+  const settings={...config,accessAdmins:['admin','unassigned'],appAccess:[{accounts:['admin','member'],apps:[id]}]};
+  const key=containerSpec(id,{port},settings).env.SALES_FORECAST_PROXY_SECRET;
+  assert.match(key,/^[a-f0-9]{64}$/);
+  assert(![config.proxySecret,config.vehicleSecret,config.sopSecret].includes(key));
+  const gateway=createContainerPortal(base,{[id]:{port}},settings,{root:base});
+  const url='http://127.0.0.1:'+await listen(t,gateway)+'/forecast/';
+  for(const [actor,status] of [['admin',200],['member',200],['unassigned',403]]){
+    const result=await request(url,{Host:'portal.internal','X-PlanHub-Key':config.proxySecret,
+      'X-PlanHub-User':actor,'X-PlanHub-Forecast-Admin':'admin','X-PlanHub-Forecast-Key':'forged'});
+    assert.equal(result.status,status);
+  }
+  assert.deepEqual(seen,[['admin',key],[undefined,undefined]]);
+});
+
 test('vehicle-config receives the same administrator decision as the portal after app authorization',async t=>{
   const base=await temporary(t), id='vehicle-config';
   await mkdir(path.join(base,'config'));

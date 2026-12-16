@@ -1,7 +1,7 @@
 // Container adapter for unchanged, independently validated application releases.
 import path from 'node:path';
 import {compileAppAccess,isAccount} from './app-access.mjs';
-import {createAccessManager,vehicleHeaders} from './access-admin.mjs';
+import {createAccessManager,vehicleHeaders,forecastHeaders} from './access-admin.mjs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
@@ -52,6 +52,10 @@ export function trustedActor(request,config){
   if(['x-planhub-key','x-planhub-user','host'].some(name=>names.filter(n=>n===name).length>1))return null;
   return user;
 }
+function forecastSecret(config) {
+  return crypto.createHmac('sha256',config.proxySecret).update('planhub/forecast/proxy/v1').digest('hex');
+}
+
 export function containerSpec(id,binding,config,{runtime='/runtime',payload='/app/release/payload',python='/usr/local/bin/python',pathApi=path.posix,vehicleBinding}={}){
   const localPath=value=>{privatePath('/runtime',value);return pathApi.join(runtime,...value.split('/'));};
   const shared=localPath(config.sharedDirectory);
@@ -74,6 +78,7 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   env.PLANHUB_APP_LOG_DIR=pathApi.join(runtime,'logs',id);
   if(id==='sop'){env.SOP_LOCAL_RELEASE_SECRET=config.sopSecret;env.SOP_PYTHON_PATH=python;env.SOP_LOG_DIR=pathApi.join(runtime,'logs','sop');}
   if(id==='vehicle-config')env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;
+  if(id==='forecast'&&config.proxySecret)env.SALES_FORECAST_PROXY_SECRET=forecastSecret(config);
   if(id==='quicklook')env.DATA_QUICKLOOK_SOURCE_BASE=localPath(config.quicklookSourceBase);
   return {args,env,data,shared,vehicleRulesDb:pathApi.join(vehicleData,'rules','rules.sqlite3'),healthExpected:Object.fromEntries(Object.entries(binding.healthExpected??{}).map(([k,v])=>[k,typeof v==='string'?expand(v,tokens):v]))};
 }
@@ -112,6 +117,10 @@ function containerRoutes(bindings,config,appAccess,actor){
     applications[id]={type:'proxy',get target(){return `http://127.0.0.1:${binding.port}`;},stripPrefix:binding.stripPrefix!==false,rootRoutes:[]};
     if(id==='vehicle-config'){
       const headers=vehicleHeaders(appAccess,config.vehicleSecret);
+      applications[id].headersForRequest=req=>headers({portalActor:actor(req)});
+    }
+    if(id==='forecast'){
+      const headers=forecastHeaders(appAccess,forecastSecret(config));
       applications[id].headersForRequest=req=>headers({portalActor:actor(req)});
     }
   }

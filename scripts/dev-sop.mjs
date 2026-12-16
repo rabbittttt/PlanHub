@@ -10,7 +10,7 @@ import net from 'node:net';
 import {parseArgs} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createServer,drainServer} from './dev-server.mjs';
-import {createAccessManager,vehicleHeaders} from './access-admin.mjs';
+import {createAccessManager,vehicleHeaders,forecastHeaders} from './access-admin.mjs';
 import {resolveSopPython} from './sop-python.mjs';
 import {isAppEnabled,loadAppIntegrations,loadSharedDataRoot,loadPersistentDataRoot,developmentLogRoot} from './app-integrations.mjs';
 import {startAppServices,serviceHealthy} from './app-services.mjs';
@@ -249,6 +249,12 @@ function developmentAccess(root,dataRoot,applications,sopEnabled) {
     const secret=crypto.randomBytes(32).toString('hex');
     vehicle.start.env={...vehicle.start.env,VEHICLE_CONFIG_PROXY_SECRET:secret};
     vehicle.headersForRequest=vehicleHeaders(appAccess,secret);
+  }
+  const forecast=applications.forecast;
+  if(forecast?.start){
+    const secret=crypto.randomBytes(32).toString('hex');
+    forecast.start.env={...forecast.start.env,SALES_FORECAST_PROXY_SECRET:secret};
+    forecast.headersForRequest=forecastHeaders(appAccess,secret);
   }
   function resolveActor(request){
     const {remoteAddress,localPort}=request.socket;

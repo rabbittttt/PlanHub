@@ -15,6 +15,15 @@ export function vehicleHeaders(access, secret) {
   });
 }
 
+// The existing proxy strips client-supplied X-PlanHub-* headers. Send the
+// forecast-specific credential only for authenticated administrators.
+export function forecastHeaders(access, secret) {
+  return ({portalActor}) => portalActor && access?.canManage?.(portalActor) ? {
+    'x-planhub-forecast-key':secret,
+    'x-planhub-forecast-admin':portalActor
+  } : {};
+}
+
 // One portal owns the runtime. Replace the file first, then publish the new policy.
 async function persist(filename, members, actor, admins) {
   await mkdir(path.dirname(filename), {recursive:true, mode:0o700});
