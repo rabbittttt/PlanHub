@@ -105,15 +105,86 @@ export function loadPortalAccess(payload,bindings,config,root){
   privatePath('/runtime',directory);
   return createAccessManager(config,bindings,payload,path.join(root,directory));
 }
-export function createContainerPortal(payload,bindings,config,{root='/runtime',runtime}={}){
+function containerRoutes(bindings,config,appAccess,actor){
   const applications={};
-  const appAccess=loadPortalAccess(payload,bindings,config,root);
   for(const [id,binding] of Object.entries(bindings)){
     if(['planhub','sop'].includes(id))continue;
     applications[id]={type:'proxy',get target(){return `http://127.0.0.1:${binding.port}`;},stripPrefix:binding.stripPrefix!==false,rootRoutes:[]};
-    if(id==='vehicle-config')applications[id].headersForRequest=vehicleHeaders(appAccess,config.vehicleSecret);
+    if(id==='vehicle-config'){
+      const headers=vehicleHeaders(appAccess,config.vehicleSecret);
+      applications[id].headersForRequest=req=>headers({portalActor:actor(req)});
+    }
   }
-  const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
+  const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(actor(req),'utf8').toString('base64')}:null;
+  return {applications,sopProxy};
+}
+
+// Standalone Windows preview only. The parent supplies a display filter, never
+// a Windows principal. No control routes, writes, cookies or admin privileges.
+function createFrameView({root,payload,bindings,runtime,appAccess,config}){
+  const views=new Map();
+  const visible=(view,id)=>appAccess.allows(view.account,id);
+  const viewer={
+    canManage:()=>false,allows:visible,
+    registry(view,raw){
+      const menu=appAccess.registry(view.account,raw);
+      menu.platform.canManageAccess=false;
+      if(!menu.groups.length)return menu;
+      // Only mapped users need an opaque path. Never put an employee ID in URLs.
+      // The current policy is checked again for every asset and API request.
+      let key;
+      const now=Date.now();
+      for(const [id,row] of views){
+        if(row.expires<=now)views.delete(id);
+        else if(row.account===view.account)key=id;
+      }
+      if(!key){
+        key=crypto.randomBytes(20).toString('hex');
+        views.set(key,{account:view.account,expires:now+8*3600000});
+      }
+      menu.platform.accessScope=crypto.createHash('sha256').update(menu.platform.accessScope+key).digest('hex');
+      for(const group of menu.groups)for(const app of group.apps)app.url='/frame-view/'+key+app.url;
+      return menu;
+    }
+  };
+  const {applications,sopProxy}=containerRoutes(bindings,config,viewer,()=> 'frame-viewer');
+  const handler=createRequestHandler({
+    root,portalRoot:payload,applications,sopProxy,appAccess:viewer,resolveActor:req=>req.frameView,
+    runtime:runtime?.acceptRequest?{acceptRequest:runtime.acceptRequest}:null
+  });
+  return (req,res,display)=>{
+    const deny=()=>{res.writeHead(403,{'PlanHub-Access-Denied':'1'});res.end();};
+    if(req.url==='/config/apps.json'){
+      if(!display){
+        if(config.accountParentOrigin)res.setHeader('PlanHub-Account-Parent-Origin',config.accountParentOrigin);
+        res.writeHead(204,{'PlanHub-Frame':'view'});return res.end();
+      }
+      if(display.length!==1||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(display[0]))return deny();
+      const account=display[0].toLowerCase();
+      if(account==='local-debug')return deny();
+      req.frameView={account};
+    }else{
+      const match=/^\/frame-view\/([a-f0-9]{40})(\/([a-z][a-z0-9-]*)\/.*)$/.exec(req.url);
+      const view=match&&views.get(match[1]);
+      if(!view||view.expires<=Date.now()||!visible(view,match[3])||
+        !(Object.hasOwn(applications,match[3])||(match[3]==='sop'&&sopProxy)))return deny();
+      // These applications compare their display identity with the parent
+      // even for reads. Keep it distinct from the non-admin proxy actor.
+      if(match[3]==='sop'||match[3]==='vehicle-config'){
+        req.headers['sop-frame-identity']=encodeURIComponent(JSON.stringify({
+          account:view.account,roleCode:'member',roleName:'成员'
+        }));
+      }
+      req.frameView=view;
+      req.url=match[2];
+    }
+    return handler(req,res);
+  };
+}
+
+export function createContainerPortal(payload,bindings,config,{root='/runtime',runtime}={}){
+  const appAccess=loadPortalAccess(payload,bindings,config,root);
+  const {applications,sopProxy}=containerRoutes(bindings,config,appAccess,req=>req.portalActor);
   const portal=createServer({
     root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,splitPreview:config.preview?.mode==='direct',
     resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
@@ -121,6 +192,7 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   if(config.preview?.mode==='direct' && config.windowsPreviewDomain!==undefined){
     // This handler only has the static shell. No application mounts or controls.
     portal.serveShell=createRequestHandler({root,portalRoot:payload});
+    portal.serveFrame=createFrameView({root,payload,bindings,runtime,appAccess,config});
   }
   return portal;
 }

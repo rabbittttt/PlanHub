@@ -41,7 +41,7 @@ const labels = { ready: '已接入', pending: '待接入', maintenance: '维护�
 let config, calendar, reconciliation, brief, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
-let scoped = false, previousAccount, registryRequest, waitingForSession = false;
+let scoped = false, previousAccount, registryRequest, frameView = false;
 const embedded = window.top !== window;
 
 const accountApps = new Set(['sop', 'vehicle-config']);
@@ -468,29 +468,35 @@ function refreshRegistry() {
 async function readRegistry(signal) {
   let transient = true;
   try {
-    const response = await fetch('./config/apps.json', {
-      // Never request an interactive Windows challenge from a nested document.
-      headers: embedded ? {} : { 'X-PlanHub-Login': 'windows' },
+    const account = window.planHubFrameAccount;
+    const load = () => fetch('./config/apps.json', {
+      headers: embedded ? { 'X-PlanHub-Frame': '1',
+        ...(frameView && account.reportedAccount && { 'X-PlanHub-Display': account.reportedAccount }) }
+        : { 'X-PlanHub-Login': 'windows' },
       cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(embedded ? 10000 : 60000)])
     });
+    let response = await load();
     if (signal.aborted) return false;
-    transient = response.status >= 500;
-    if (embedded && response.status === 401 && response.headers.get('PlanHub-Session') === 'required') {
-      waitingForSession = true;
-      clearWorkspace();
-      const title = element('h1', '', '当前页面未获取到工作台登录状态');
-      const open = element('button', 'primary-button', '在新窗口打开工作台');
-      open.type = 'button';
-      open.addEventListener('click', () => window.open(location.href, '_blank', 'noopener,noreferrer'));
-      $('boot-state').replaceChildren(title, open);
-      return false;
+    if (embedded && response.status === 204 && response.headers.get('PlanHub-Frame') === 'view') {
+      // Only the Windows preview advertises the read-only parent-message flow.
+      // The parent may already have sent its account while the shell was loading.
+      frameView = true;
+      account.configure(response.headers.get('PlanHub-Account-Parent-Origin'), null, true);
+      scoped = true;
+      previousAccount = account.reportedAccount;
+      if (!previousAccount) {
+        $('boot-state').replaceChildren(element('p', '', '等待工号'));
+        return false;
+      }
+      response = await load();
+      if (signal.aborted) return false;
     }
+    transient = response.status >= 500;
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
     if (signal.aborted) return false;
-    waitingForSession = false;
     const verified = response.headers.get('PlanHub-Account');
-    window.planHubFrameAccount.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
+    if (!frameView) account.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
     if (verified && window.parent !== window && !window.planHubFrameAccount.current) {
       scoped = true;
       previousAccount = window.planHubFrameAccount.reportedAccount;
@@ -574,7 +580,7 @@ async function resumeWorkspace() {
     if (scoped) document.body.hidden = true;
     return;
   }
-  const ready = waitingForSession ? await refreshRegistry() : config && (!scoped || await refreshRegistry());
+  const ready = config && (!scoped || await refreshRegistry());
   if (document.hidden) return;
   document.body.hidden = false;
   if (ready && current === 'home') {

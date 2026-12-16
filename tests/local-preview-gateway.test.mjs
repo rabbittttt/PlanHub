@@ -34,7 +34,7 @@ async function fixture(t,config=configuration(),authenticate){
   const bindings={planhub:{port:4173},'vehicle-config':{port:backend,stripPrefix:true},sop:{port:backend}};
   if(config.preview.mode==='direct'){
     await mkdir(path.join(directory,'config'));
-    const apps=['sop','vehicle-config'].map(id=>({id,name:id,enabled:true,status:'ready'}));
+    const apps=['sop','vehicle-config'].map(id=>({id,name:id,url:'/'+id+'/',enabled:true,status:'ready'}));
     await writeFile(path.join(directory,'config/apps.json'),JSON.stringify({platform:{defaultApp:'home'},groups:[{apps}]}));
   }
   const authenticated=createContainerPortal(directory,bindings,config,{root:directory});
@@ -259,4 +259,74 @@ test('Windows identity follows the browser through a pooled HTTP forwarder, neve
   const expired=await get(menu,manager);
   assert.equal(expired.status,401);
   assert.equal(expired.headers['www-authenticate'],undefined);
+});
+
+test('embedded Windows preview shows the named menu without cookies or Windows and never grants administrative or write access',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  config.previewGatewayOrigin='http://192.0.2.2:4173';
+  config.windowsPreviewDomain='EXAMPLE';
+  config.accountParentOrigin='http://parent.example';
+  config.accessAdmins=['owner'];
+  config.appAccess=[{accounts:['owner'],apps:['vehicle-config']},{accounts:['member','local-debug'],apps:['sop']}];
+  let attempts=0;
+  const {port,calls,gateway}=await fixture(t,config,()=>{attempts++;return 401;});
+  const menu='/config/apps.json';
+  const headers={Host:'192.0.2.2:4173','X-PlanHub-Frame':'1'};
+  const open=display=>request(port,{url:menu,headers:{...headers,'X-PlanHub-Display':display}});
+  const init=await request(port,{url:menu,headers});
+  assert.equal(init.status,204);
+  assert.equal(init.headers['planhub-account-parent-origin'],config.accountParentOrigin);
+  assert.equal(init.headers['planhub-frame'],'view');
+  assert.equal(init.headers['www-authenticate'],undefined);
+  assert.equal((await open('Local-Debug')).status,403);
+  assert.equal((await open('bad user')).status,403);
+  assert.deepEqual(JSON.parse((await open('stranger')).body).groups,[]);
+  const load=async account=>{
+    const reply=await open(account);
+    assert.equal(reply.status,200);
+    assert.equal(reply.headers['set-cookie'],undefined);
+    assert.equal(reply.headers['planhub-account'],undefined);
+    const {platform,groups}=JSON.parse(reply.body);
+    assert.equal(platform.canManageAccess,false);
+    assert.equal(groups[0].apps.length,1);
+    return groups[0].apps[0].url;
+  };
+  const owner=await load('OWNER'),member=await load('member');
+  assert.match(owner,/^\/frame-view\/[0-9a-f]{40}\/vehicle-config\/$/);
+  assert.equal(await load('owner'),owner);
+  assert.notEqual(member.split('/')[2],owner.split('/')[2]);
+  const view=(url,method='GET')=>request(port,{url,method,headers:{Host:headers.Host,
+    'X-Sop-Admin':'1','X-Config-Admin':'1',Cookie:'test=private',Referer:'http://parent.example/'}});
+  assert.equal((await view(member,'HEAD')).status,200);
+  const result=await view(member+'api/session?test=1');
+  assert.equal(result.status,200);
+  assert.equal(result.headers['x-planhub-key'],undefined);
+  assert.equal(result.headers['x-config-proxy-key'],undefined);
+  assert.equal(result.headers['referrer-policy'],'no-referrer');
+  assert.equal(calls.at(-1).path,'/sop/api/session?test=1');
+  assert.equal(calls.at(-1).headers['x-sop-admin'],'0');
+  assert.equal(JSON.parse(decodeURIComponent(calls.at(-1).headers['sop-frame-identity'])).account,'member');
+  assert.equal(calls.at(-1).headers.cookie,undefined);
+  assert.equal(calls.at(-1).headers.referer,undefined);
+  assert.equal((await view(owner+'api/catalog')).status,200);
+  assert.equal(calls.at(-1).headers['x-config-admin'],'0');
+  assert.equal(calls.at(-1).headers['x-config-user'],'frame-viewer');
+  assert.deepEqual(JSON.parse(decodeURIComponent(calls.at(-1).headers['sop-frame-identity'])),
+    {account:'owner',roleCode:'member',roleName:'成员'});
+  const count=calls.length;
+  for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal((await view(member+'api/save',method)).status,403);
+  for(const endpoint of ['vehicle-config/','api/planhub/access','api/portal/health','config/apps.json']){
+    assert.equal((await view(member.replace('sop/',endpoint))).status,403);
+  }
+  assert.equal(attempts,0);
+  const local='http://127.0.0.1:'+gateway.debugPort;
+  const admin=local+'/api/planhub/access',state=await (await fetch(admin)).json();
+  const saved=await fetch(admin,{method:'PUT',headers:{'Content-Type':'application/json',Origin:local},
+    body:JSON.stringify({revision:state.revision,members:state.members.filter(m=>m.account!=='member')})});
+  assert.equal(saved.status,200);
+  assert.equal((await view(member)).status,403);
+  assert.equal(calls.length,count);
+  assert.equal((await view('/sop/')).status,401);
+  assert.equal(attempts,1);
 });

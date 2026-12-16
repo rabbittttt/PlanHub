@@ -1,7 +1,7 @@
 // Listen before deferred portal modules and retain the account across app navigation.
 window.planHubFrameAccount = (() => {
   let identity = null;
-  let configured = false;
+  let configured = false, viewOnly = false;
   let extraOrigin = null;
   let pending = null;
   let verifiedAccount = null, reported = null;
@@ -11,7 +11,15 @@ window.planHubFrameAccount = (() => {
     return employee.toLowerCase() === verifiedAccount.toLowerCase()
       ? {...value, account:verifiedAccount} : null;
   }
-  function update(value) {
+  function update(data) {
+    const text = value => typeof value === 'string' ? value.trim() : '';
+    const raw = text(data.account);
+    const account = viewOnly ? raw.split('\\').at(-1).split('@')[0].toLowerCase() : raw;
+    const roleCode = viewOnly ? 'member' : Number.isSafeInteger(data.roleCode) ? String(data.roleCode) : text(data.roleCode);
+    const roleName = viewOnly ? '成员' : text(data.roleName);
+    const valid = [account, roleCode, roleName].every(field => field && field.length <= 100 && !/[\x00-\x1f\x7f]/.test(field));
+    const value = valid && (!viewOnly || (/^[a-z0-9][a-z0-9_.-]*$/i.test(account) && account !== 'local-debug'))
+      ? {account, roleCode, roleName} : null;
     reported = value;
     identity = match(value);
     window.dispatchEvent(new Event('planhub-account-change'));
@@ -22,17 +30,11 @@ window.planHubFrameAccount = (() => {
         (configured && event.origin !== location.origin && event.origin !== extraOrigin)) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'account')) return;
-    const text = value => typeof value === 'string' ? value.trim() : '';
-    const account = text(data.account);
-    const roleCode = Number.isSafeInteger(data.roleCode) ? String(data.roleCode) : text(data.roleCode);
-    const roleName = text(data.roleName);
-    const valid = [account, roleCode, roleName].every(field => field && field.length <= 100 && !/[\x00-\x1f\x7f]/.test(field));
-    const value = valid ? {account, roleCode, roleName} : null;
-    if (!configured) pending = {origin:event.origin, value};
-    else update(value);
+    if (!configured) pending = {origin:event.origin, value:data};
+    else update(data);
   });
   return {
-    configure(origin, verified) {
+    configure(origin, verified, displayOnly = false) {
       verifiedAccount = verified || null;
       // Direct navigation has no parent to send the employee to the child apps.
       if (window.parent === window && verifiedAccount) {
@@ -41,6 +43,7 @@ window.planHubFrameAccount = (() => {
       identity = match(reported);
       if (configured) return;
       configured = true;
+      viewOnly = displayOnly;
       extraOrigin = origin;
       if (!extraOrigin && window.parent !== window) {
         const parentUrl = location.ancestorOrigins?.[0] || document.referrer;

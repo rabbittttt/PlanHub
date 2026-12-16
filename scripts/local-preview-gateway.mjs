@@ -81,7 +81,7 @@ function shellRequest(request){
     (/^\/(?:index\.html)?$/.test(path)||/^\/(?:js\/[\w-]+\.js|css\/[\w-]+\.css|assets\/[\w-]+\.(?:png|svg|ico))$/.test(path));
 }
 
-export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate,serveShell}){
+export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate,serveShell,serveFrame}){
   const preview=validatePreviewConfig(config);
   if(!Number.isInteger(targetPort)||targetPort<1||targetPort>65535)throw new Error('Invalid authenticated preview portal port.');
   const active=new Set();
@@ -104,6 +104,31 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
         if(!authenticate||!windowsRequest(request,config))actor=null;
         else {
           if(serveShell&&shellRequest(request))return serveShell(request,response);
+          if(serveFrame&&(request.url.startsWith('/frame-view/')||
+             (request.url==='/config/apps.json'&&request.headers['x-planhub-frame']==='1'))){
+            if(!['GET','HEAD'].includes(request.method)||request.headers['transfer-encoding']||
+               Number(request.headers['content-length']||0)!==0){
+              request.resume();
+              return send(403,'嵌入查看不支持写入');
+            }
+            const display=request.headersDistinct['x-planhub-display'];
+            const headers=withoutTransportIdentity(request.headers);
+            for(const name of ['cookie','authorization','referer','sop-frame-identity'])delete headers[name];
+            headers.host=new URL(config.publicOrigin).host;
+            if(headers.origin)headers.origin=config.publicOrigin;
+            request.headers=headers;
+            request.filterProxyResponse=incoming=>{
+              const clean=withoutTransportIdentity(incoming);
+              delete clean['www-authenticate'];
+              delete clean['set-cookie'];
+              clean['referrer-policy']='no-referrer';
+              return clean;
+            };
+            response.setHeader('Referrer-Policy','no-referrer');
+            response.setHeader('Cache-Control','private, no-store');
+            try{return await serveFrame(request,response,display);}
+            catch{return send(500,'嵌入页面暂时不可用');}
+          }
           try{actor=await authenticate(request,response);}
           catch{return send(503,'Windows 身份核验暂不可用。');}
           if(response.destroyed)return;
@@ -163,7 +188,7 @@ function listen(server,port,host){return new Promise((resolve,reject)=>{const fa
 export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0.0.0',allowControl=false,authenticate}={}){
   validatePreviewConfig(config);
   await listen(portal,0,'127.0.0.1');
-  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell});
+  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell,serveFrame:portal.serveFrame});
   const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
   const stopPortal=()=>{
     if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}
