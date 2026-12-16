@@ -34,6 +34,10 @@ window.planHubFrameAccount = (() => {
   return {
     configure(origin, verified) {
       verifiedAccount = verified || null;
+      // Direct navigation has no parent to send the employee to the child apps.
+      if (window.parent === window && verifiedAccount) {
+        reported = {account: verifiedAccount, roleCode: 'member', roleName: '成员'};
+      }
       identity = match(reported);
       if (configured) return;
       configured = true;

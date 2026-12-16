@@ -8,7 +8,8 @@ export const LOCAL_PREVIEW_ORIGIN=`http://127.0.0.1:${LOCAL_PREVIEW_PORT}`;
 
 export function validatePreviewConfig(config,{allowLegacy=false}={}){
   const preview=config?.preview;
-  const originMatches=config?.publicOrigin===LOCAL_PREVIEW_ORIGIN&&config?.port===LOCAL_PREVIEW_PORT;
+  const port=preview?.mode==='direct' && config.windowsPreviewDomain!==undefined ? LOCAL_PREVIEW_PORT+1 : LOCAL_PREVIEW_PORT;
+  const originMatches=config?.publicOrigin==='http://127.0.0.1:'+port&&config?.port===port;
   const legacyMatches=allowLegacy&&config?.publicOrigin==='http://127.0.0.1:4174'&&config?.port===4174;
   if(!preview||typeof preview!=='object'||Array.isArray(preview)||preview.schemaVersion!==1||(!originMatches&&!legacyMatches)||config.listenAddress!=='127.0.0.1')throw new Error('Local preview requires schema 1 and '+LOCAL_PREVIEW_ORIGIN+' bound to 127.0.0.1.');
   if(typeof preview.user!=='string'||preview.user.length>100||!/^([A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(preview.user))throw new Error('Local preview requires the launching Windows account or its SID identity.');
@@ -44,7 +45,11 @@ function gatewayEmployee(request,config){
   const headers=request.headersDistinct;
   const keys=headers['x-planhub-key'];
   if(keys?.length!==1)return null;
-  const actual=Buffer.from(keys[0]), expected=Buffer.from(config.proxySecret);
+  // The bundled Windows entry has a private per-process channel. Never
+  // accept a gateway fallback if it is enabled but not connected.
+  const secret=config.windowsPreviewDomain===undefined?config.proxySecret:config.windowsEntryKey;
+  if(!secret)return null;
+  const actual=Buffer.from(keys[0]), expected=Buffer.from(secret);
   if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return null;
   if(headers['x-planhub-user']?.length!==1||headers.host?.length!==1||
      headers.origin?.length>1||headers['sec-fetch-site']?.length>1)return null;

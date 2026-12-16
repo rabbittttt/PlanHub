@@ -16,6 +16,7 @@ import {createServer} from './dev-server.mjs';
 import {spawnService,stopService} from './service-process.mjs';
 import {createPortalInstance,registerPortal,unregisterPortal,probePortal,requestPortalUpdate,stopPortal,workspaceId} from './portal-instance.mjs';
 import {probeWindowsRuntime,resolveWindowsRuntime} from './windows-runtime.mjs';
+import {previewEndpoint,launchWindowsEntry} from './windows-entry.mjs';
 import {previewUpdates} from './preview-update.mjs';
 
 const SELF=fileURLToPath(import.meta.url);
@@ -151,7 +152,14 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
       gatewayOrigin=source.publicOrigin;
       validateRuntime({...config,previewGatewayOrigin:gatewayOrigin});
     }
-    const expected={...source,publicOrigin:LOCAL_PREVIEW_ORIGIN,listenAddress:'127.0.0.1',port:PORT,preview:config.preview};
+    const endpoint=previewEndpoint(source,PORT);
+    if(source.windowsPreviewDomain!==undefined){
+      if(process.platform!=='win32'||!gatewayOrigin)throw new Error('Windows preview requires an external workbench origin on Windows.');
+      for(const file of ['windows-entry.ps1','windows-entry.cs']){
+        if(!delivery.manifest.files['launcher/'+file])throw new Error('Windows entry is missing from this delivery: '+file);
+      }
+    }
+    const expected={...source,...endpoint,preview:config.preview};
     if(config.preview.sourceConfigHash!==(await hashFile(sourceFile)).toUpperCase()||JSON.stringify(Object.entries(expected).sort())!==JSON.stringify(Object.entries(config).sort()))throw new Error('Runtime configuration changed. Stop and restart preview.cmd.');
     for(const [name,field] of [['deployment-active.json','mayBeRunning'],['deployment-state.json','running']]){
       try{if((await readJson(path.join(runtimeRoot,name)))[field]!==false)throw new Error('Stop Docker services before direct local startup.');}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -166,7 +174,7 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
     bindings[id]={...binding};
   }
   const source=path.resolve(config.preview.sourceDirectory);await noPreviewLinks(source);
-  const plan={...delivery,packageRoot,runtimeRoot,config,gatewayOrigin,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:PORT};
+  const plan={...delivery,packageRoot,runtimeRoot,config,gatewayOrigin,bindings,python,node:windowsRuntime.node,runtimeDirectory:windowsRuntime.directory,runtimeFingerprint:windowsRuntime.fingerprint,port:config.port};
   return {...plan,configId:previewConfigId(plan)};
 }
 async function existing(plan,expectedIdentity){
@@ -174,6 +182,8 @@ async function existing(plan,expectedIdentity){
   if(expectedIdentity&&(running.pid!==expectedIdentity.pid||running.instanceId!==expectedIdentity.instanceId))throw new Error('The preview instance changed during its readiness check.');
   if(running.workspaceId!==await workspaceId(plan.runtimeRoot)||running.configId!==plan.configId)throw new Error('Another package or snapshot is running. Stop it with its stop-preview.cmd first.');
   const record=await readPortRecord(plan,running);
+  if(plan.config.preview.mode==='direct'&&plan.config.windowsPreviewDomain!==undefined&&
+      (!record.windowsEntryPid||!pidIsAlive(record.windowsEntryPid)))throw new Error('Windows 认证入口未运行，请停止旧服务并重新启动。');
   for(const [id,binding] of Object.entries(plan.bindings))if(id!=='planhub'){
     if(!await verifyNativeListener({pid:record.processes[id]},record.ports[id]))throw new Error('A preview backend is no longer listening. Stop this preview before restarting.');
     await checkService(id,{...binding,port:record.ports[id]},plan.config);
@@ -306,14 +316,15 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
   if(await existing(plan))return null;
   const unlock=await claimRuntime(plan.runtimeRoot);
   const children=new Map(),staticServers=new Map();
-  let server,stopping=false,allocation,updates;
+  let server,stopping=false,allocation,updates,windowsEntry;
   const cleanup=()=>{
+    if(windowsEntry)stopService(windowsEntry);
     for(const child of children.values())stopService(child);
     for(const listener of staticServers.values()){listener.close();listener.closeAllConnections?.();}
   };
   const releaseOwnership=async()=>{
     for(let attempt=0;attempt<100;attempt++){
-      if([...children.values()].every(child=>!child.pid||child.exitCode!==null||child.signalCode!==null||!pidIsAlive(child.pid))){
+      if([windowsEntry,...children.values()].every(child=>!child?.pid||child.exitCode!==null||child.signalCode!==null||!pidIsAlive(child.pid))){
         await clearPortRecord(plan,unlock.lease);await unlock();return;
       }
       await delay(100);
@@ -467,8 +478,19 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
     await saveRuntimeJson(portFile,portRecord);
     const portal=createContainerPortal(plan.releases.planhub.payload,allocation.bindings,plan.config,{root:plan.runtimeRoot,runtime});
     await registerPortal(plan.runtimeRoot,runtime);
-    server=await startLocalPreviewPortal(portal,{...plan.config,previewGatewayOrigin:plan.gatewayOrigin},{port:plan.port,host:'127.0.0.1',allowControl:true});
+    const windowsEntryKey=plan.config.preview.mode==='direct'&&plan.config.windowsPreviewDomain!==undefined
+      ?crypto.randomBytes(32).toString('base64url'):undefined;
+    server=await startLocalPreviewPortal(portal,{...plan.config,previewGatewayOrigin:plan.gatewayOrigin,windowsEntryKey},{port:plan.port,host:'127.0.0.1',allowControl:true});
     server.runtime=runtime;
+    if(windowsEntryKey){
+      windowsEntry=await launchWindowsEntry(plan,windowsEntryKey,()=>{
+        if(!stopping){
+          console.error('Windows 认证入口已退出，请检查启动日志后重新运行 preview.cmd。');
+          runtime.stop();
+        }
+      });
+      portRecord.windowsEntryPid=windowsEntry.pid;
+    }
     if(server.debugPort){
       portRecord.debugPort=server.debugPort;
       await saveRuntimeJson(portFile,portRecord);
@@ -542,7 +564,7 @@ function pidIsAlive(pid){
   try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}
 }
 function hasLiveChildren(record){
-  return Object.values(record?.processes??{}).some(pid=>pid!==null&&pid!==record.pid&&pidIsAlive(pid));
+  return (record?.windowsEntryPid!=null&&pidIsAlive(record.windowsEntryPid))||Object.values(record?.processes??{}).some(pid=>pid!==null&&pid!==record.pid&&pidIsAlive(pid));
 }
 
 // preview.ps1 holds deployment.lock throughout this operation. Keep the old
@@ -558,7 +580,11 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   const sourceConfigHash=(await hashFile(sourceFile)).toUpperCase();
   const previous=await readOptionalJson(configFile);
   const sameSettings=previous?.preview?.sourceConfigHash===sourceConfigHash&&previous.preview.user===user;
-  const config=sameSettings?previous:{...source,publicOrigin:LOCAL_PREVIEW_ORIGIN,listenAddress:'127.0.0.1',port:PORT,
+  const endpoint=previewEndpoint(source,PORT);
+  if(previous&&[PORT,PORT+1].includes(previous.port)&&previous.port!==endpoint.port&&await probePortal(previous.port)){
+    throw new Error('切换 Windows 认证模式前，请用当前版本 stop-preview.cmd 停止原试运行。');
+  }
+  const config=sameSettings?previous:{...source,...endpoint,
     preview:{schemaVersion:1,mode:'direct',user,sourceDirectory:runtimeRoot,sourceConfigHash,createdAt:new Date().toISOString()}};
   console.log('切换前正在校验发布包、Windows 运行环境和数据路径，当前服务可继续使用。');
   const plan=await loadNativePlan(packageRoot,runtimeRoot,{directConfig:config});
@@ -578,7 +604,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     await probeWindowsRuntime({directory:plan.runtimeDirectory,node:plan.node,python:plan.python},requirements);
   }
   if(sourceConfigHash!==(await hashFile(sourceFile)).toUpperCase())throw new Error('Runtime configuration changed during validation. Run preview.cmd again.');
-  const running=await probePortal(PORT),workspace=await workspaceId(runtimeRoot);
+  const running=await probePortal(plan.port),workspace=await workspaceId(runtimeRoot);
   if(running&&running.workspaceId!==workspace)throw new Error('Port belongs to a different workbench or snapshot. It was left running.');
   const previousReceipt=await readOptionalJson(receiptFile);
   const lastConfirmed=previousReceipt?.confirmedAt?previousReceipt:previousReceipt?.lastConfirmed;
@@ -595,12 +621,12 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
         if(running.updateProtocol===1&&sameSettings&&record.workerSignature===workerSignature(plan)){
           console.log('门户及未选应用继续运行，正在请求更新：'+plan.manifest.applications.join(', '));
           await requestPortalUpdate(runtimeRoot,running,path.basename(packageRoot),plan.configId);
-          const current=await probePortal(PORT),confirmed=await readOptionalJson(receiptFile);
+          const current=await probePortal(plan.port),confirmed=await readOptionalJson(receiptFile);
           if(current?.instanceId!==running.instanceId||current.configId!==plan.configId||
              confirmed?.instanceId!==current.instanceId||confirmed.configId!==plan.configId)throw new Error('未能确认切换后的门户身份和应用版本，请核对试运行回执。');
           await readPortRecord(plan,current);
           console.log('所选应用更新完成，耗时 '+confirmed.switchSeconds+' 秒。版本回执：'+receiptFile);
-          return {reused:false,port:PORT,instanceId:current.instanceId,updatedApplications:confirmed.updatedApplications};
+          return {reused:false,port:plan.port,instanceId:current.instanceId,updatedApplications:confirmed.updatedApplications};
         }
         console.log(running.updateProtocol===1?'运行环境、配置、账号或启动程序已变化，需要整体切换。':'当前后台尚不支持按应用重启，本次需要整体切换以启用新功能。');
       }
@@ -609,7 +635,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
       await stopNativePreview(runtimeRoot);
     }else{
       console.log('门户端口未返回可识别的健康响应。正在核对端口及遗留进程记录。');
-      await freePreviewPort(PORT);
+      await freePreviewPort(plan.port);
       const owner=await readOptionalJson(path.join(runtimeRoot,'native-owner.json'));
       const ports=await readOptionalJson(path.join(runtimeRoot,'native-ports.json'));
       if((owner&&pidIsAlive(owner.pid))||hasLiveChildren(ports))throw new Error('A previous preview is still using the runtime. Wait for it to finish stopping.');
@@ -625,7 +651,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
     }
   }
   console.log('正在核对门户运行身份及本次试运行版本。');
-  const current=await probePortal(PORT);
+  const current=await probePortal(plan.port);
   if(!current||current.configId!==plan.configId||current.workspaceId!==workspace)throw new Error('The new preview identity could not be confirmed.');
   const receipt=previewReceipt(plan,current);
   if(switchedAt)receipt.switchSeconds=Number(((Date.now()-switchedAt)/1000).toFixed(1));
@@ -637,7 +663,8 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   console.log((reused?'该版本已在运行，已核对服务：':'已启动并核对发布包：')+path.basename(packageRoot));
   if(switchedAt)console.log('从请求停止旧服务到确认新版本就绪共 '+receipt.switchSeconds+' 秒。');
   console.log('本次试运行版本回执：'+receiptFile);
-  return {reused,port:PORT,instanceId:current.instanceId};
+  if(config.windowsPreviewDomain)console.log('Windows 域认证入口：'+plan.gatewayOrigin+'/');
+  return {reused,port:plan.port,instanceId:current.instanceId};
 }
 
 export async function stopNativePreview(runtimeRoot,{checkOwnerFile=access}={}){

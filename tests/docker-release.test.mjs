@@ -62,7 +62,7 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   const {manifest,releases,bindings}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
   assert.deepEqual(Object.keys(bindings).sort(),['boutique','leads','planhub']);
   assert.deepEqual(Object.keys(compose.services.planhub.depends_on).sort(),['boutique','leads','network']);
-  for(const name of ['health-check.mjs','runtime_requirements.py'])assert.ok(manifest.files['launcher/'+name],name);
+  for(const name of ['health-check.mjs','runtime_requirements.py','windows-entry.mjs','windows-entry.ps1','windows-entry.cs'])assert.ok(manifest.files['launcher/'+name],name);
   for(const [name,hash] of Object.entries(manifest.files))assert.equal(await hashFile(path.join(destination,name)),hash);
   assert.deepEqual(manifest.applications,['planhub','leads','boutique']);assert.equal(manifest.complete,true);
   assert.equal(compose.services.leads.network_mode,'service:network');assert.equal(compose.services.leads.pull_policy,'never');
@@ -550,4 +550,36 @@ test('prepare creates the vehicle catalog inside the configured shared root with
   const marker=path.join(runtime,'business/shared/车型配置/current.json');await writeFile(marker,'preserve existing catalog');
   const again=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(destination,'deploy.ps1'),'-Action','Prepare','-RuntimeDirectory',runtime],{encoding:'utf8',windowsHide:true,env:Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='PSMODULEPATH'))});
   assert.equal(again.status,0,again.stderr||again.stdout);assert.equal(await readFile(marker,'utf8'),'preserve existing catalog');
+});
+
+test('Windows bridge compiles, normalizes only domain employees and overwrites incoming credentials',{skip:process.platform!=='win32'},()=>{
+  const checks=String.raw`
+    $ErrorActionPreference='Stop'
+    . .\scripts\windows-entry.ps1 -Check
+    if([PlanHubWindowsEntry]::Employee('OFFICE\employee7','office') -cne 'employee7'){throw 'Domain account'}
+    foreach($invalid in 'Other\employee7','OFFICE\LOCAL-DEBUG','employee7','OFFICE\','OFFICE\foo\admin'){
+      if([PlanHubWindowsEntry]::Employee($invalid,'OFFICE')){throw $invalid}
+    }
+    $headers=New-Object System.Collections.Specialized.NameValueCollection
+    foreach($key in 'Authorization','X-PlanHub-Key','X-PlanHub-User','X-Config-Admin','X-Sop-Admin','X-Forwarded-For','Host'){
+      $headers.Add($key,'untrusted')
+    }
+    $headers.Add('Origin','http://192.0.2.2:4173')
+    $headers.Add('Sop-Frame-Identity','frame')
+    $headers.Add('Content-Type','application/json')
+    $m=New-Object System.Net.Http.HttpRequestMessage
+    $m.Content=New-Object System.Net.Http.StringContent('{}')
+    $m.Content.Headers.Clear()
+    [PlanHubWindowsEntry]::CopyHeaders($m,$headers,[uri]'http://192.0.2.2:4173','employee7','private-test')
+    if($m.Headers.ToString().Contains('untrusted')){throw 'Leaked request headers'}
+    if($m.Headers.Host -ne '192.0.2.2:4173' -or $m.Content.Headers.ContentType.MediaType -ne 'application/json'){throw 'Invalid upload'}
+    foreach($key in 'Origin','Sop-Frame-Identity','X-PlanHub-User','X-PlanHub-Key'){
+      $value=@($m.Headers.GetValues($key))
+      $expected=switch($key){'X-PlanHub-User'{'employee7'} 'X-PlanHub-Key'{'private-test'} default{$headers[$key]}}
+      if($value.Count -ne 1 -or $value[0] -ne $expected){throw $key}
+    }
+    $m.Dispose()
+  `;
+  const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',checks],{cwd:root,encoding:'utf8',windowsHide:true});
+  assert.equal(result.status,0,result.stderr||result.error?.message);
 });

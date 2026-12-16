@@ -127,6 +127,21 @@ class AppNavigationTests(unittest.TestCase):
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
 
+    def test_direct_employee_reaches_children_without_a_parent_message(self):
+        self.verified = 'employee7'
+        self.config['platform'].update(accessScope='c'*64, canManageAccess=True)
+        apps = self.config['groups'][0]['apps']
+        for name in ('sop', 'vehicle-config'):
+            apps.append(dict(apps[0], id=name, name=name, url=f'/{name}/'))
+        self.page.add_init_script("""window.addEventListener('message', e => {
+            if (e.source === parent && e.origin === location.origin) window.employee = e.data.account;
+        });""")
+        self.page.reload()
+        self.page.wait_for_selector('#access-manage')
+        for name in ('sop', 'vehicle-config'):
+            self.navigate(name)
+            self.frame().wait_for_function("window.employee === 'employee7'")
+
     def test_embedded_preview_requires_matching_employee_and_refreshes_on_switch(self):
         self.verified = 'owner'
         self.config['platform'].update(accessScope='a'*64, canManageAccess=True)
