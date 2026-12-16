@@ -510,6 +510,45 @@ class AppNavigationTests(unittest.TestCase):
         self.assertNotIn('本期暂无业务风险', panel.inner_text())
         self.assertNotIn('2026-12-07 周报', panel.inner_text())
 
+    def test_order_brief_is_scoped_and_links_to_a_retained_order_frame(self):
+        self.assertTrue(self.page.locator('#order-brief').is_hidden())
+        self.assertEqual(self.page.locator('#order-brief-frame').count(), 0)
+        self.config['platform']['accessScope'] = 'with-order'
+        self.config['groups'][0]['apps'].append({
+            'id': 'orderiq', 'name': '订单分析', 'url': '/alternate-order/',
+            'enabled': True, 'status': 'ready',
+        })
+        self.json_responses['/alternate-order/api/annotations'] = {'entries': []}
+        self.json_responses['/alternate-order/api/catalog'] = {'subjects': []}
+        document = """<button>test</button><script>
+            const send = (type, selection) => parent.postMessage({type, selection, height:250}, location.origin);
+            const button = document.querySelector('button');
+            if (frameElement.id === 'order-brief-frame') {
+                send('order-brief:size');
+                let clicks = 0;
+                button.onclick = () => send('order-brief:open', ++clicks);
+            } else {
+                window.onmessage = e => {
+                    if (e.data.type === 'order-brief:open') button.textContent = 'chart ' + e.data.selection;
+                };
+                button.onclick = () => send('order-brief:back');
+            }
+        </script>"""
+        self.page.route('**/alternate-order/', lambda route: route.fulfill(content_type='text/html', body=document))
+        self.page.reload()
+        card = self.page.locator('#home-title + #order-brief iframe:not(.loading)')
+        card.wait_for(timeout=5000)
+        self.assertEqual(card.bounding_box()['height'], 250)
+        self.assertEqual(self.page.locator('#order-brief + #reconciliation-panel').count(), 1)
+        for click in [1, 2]:
+            self.page.frame_locator('#order-brief-frame').locator('button').click(timeout=3000)
+            self.page.frame_locator('#app-frame').get_by_text(f'chart {click}').click(timeout=3000)
+            card.wait_for(timeout=3000)
+        self.config['groups'][0]['apps'].pop()
+        self.config['platform']['accessScope'] = 'without-order'
+        self.navigate('alpha')
+        self.assertEqual(self.page.locator('#order-brief-frame,iframe[data-app="orderiq"]').count(), 0)
+
     def open_calendar(self, entries, subjects, *, catalog_status=200):
         self.config['groups'][0]['apps'].append({
             'id': 'orderiq', 'name': '订单分析', 'url': '/alternate-order/',

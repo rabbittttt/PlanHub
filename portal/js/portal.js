@@ -1,6 +1,7 @@
 import { validateConfig, routeFromHash, orderedApps } from './config.js';
 import { createReconciliationPanel } from './reconciliation.js';
 import { createAccessAdmin } from './access-admin.js';
+import { createOrderBrief } from './order-brief.js';
 import { createOrderCalendar } from './order-calendar.js';
 
 const $ = id => document.getElementById(id);
@@ -37,7 +38,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   $('main').focus();
 });
 const labels = { ready: '已接入', pending: '待接入', maintenance: '维护中' };
-let config, calendar, reconciliation, current = 'home', sequence = 0, controller, timer, activeFrame;
+let config, calendar, reconciliation, brief, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
 let scoped = false, previousAccount, registryRequest;
@@ -328,6 +329,7 @@ async function openApp(app, { reload = false } = {}) {
     activeFrame = retained;
     retained.node.id = 'app-frame';
     retained.node.hidden = false;
+    brief?.deliver(retained);
     $('frame-overlay').hidden = true;
     return;
   }
@@ -386,6 +388,7 @@ async function openApp(app, { reload = false } = {}) {
       deliverFrameAccount(entry);
       if (activeFrame === entry) {
         clearTimeout(timer);
+        brief?.deliver(entry);
         $('frame-overlay').hidden = true;
       }
     });
@@ -413,6 +416,7 @@ function navigate() {
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
+  brief?.navigate(current);
   if (app) {
     reconciliation?.hide();
     calendar?.hide();
@@ -432,7 +436,8 @@ function clearWorkspace() {
   appFrames.forEach(discardFrame);
   reconciliation?.hide();
   calendar?.hide();
-  config = calendar = reconciliation = null;
+  brief?.dispose();
+  config = calendar = reconciliation = brief = null;
   hideTooltip();
   document.title = $('home-title').textContent;
   $('app-title').textContent = '';
@@ -511,6 +516,9 @@ async function readRegistry(signal) {
     $('reconciliation-panel').hidden = scoped && !sop;
     $('workbench-calendar').hidden = scoped && !order;
     if (!scoped || sop) reconciliation = createReconciliationPanel($('reconciliation-panel'), sop, denied);
+    if (order?.status === 'ready') {
+      brief = createOrderBrief($('order-brief'), order, config.platform.loadTimeoutMs, () => activeFrame);
+    }
     if (!scoped || order) calendar = createOrderCalendar($('workbench-calendar'), order, denied);
     const empty = scoped && config.apps.length === 0;
     $('empty-directory').hidden = !empty;

@@ -21,7 +21,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(-
 [hidden]{display:none!important}
 svg{display:block;width:20px;height:20px;flex-shrink:0}
 h1,h2,h3,h4,p{margin:0}
-.home-view > :is(.order-calendar,.reconciliation-panel,.home-directory){width:min(1440px,calc(100% - 2 * var(--page-gutter)));margin-inline:auto}
+.home-view > :is(.order-brief-panel,.order-calendar,.reconciliation-panel,.home-directory){width:min(1440px,calc(100% - 2 * var(--page-gutter)));margin-inline:auto}
 .shell{min-height:100dvh;display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr)}
 .sidebar{position:sticky;top:0;align-self:start;z-index:20;width:var(--sidebar-width);height:100dvh;display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--line)}
 .sidebar-heading{display:flex;flex-direction:column;align-items:center;justify-content:center;height:var(--sidebar-brand-height);padding:0;border-bottom:1px solid var(--line);flex-shrink:0}
@@ -74,7 +74,14 @@ main{grid-column:2;min-width:0}
   background:var(--surface);box-shadow:inset 0 -1px var(--line);
   font-size:var(--type-title);font-weight:700;line-height:1.15;
 }
-.order-calendar,.reconciliation-panel,.home-directory{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);container-type:inline-size;font-variant-numeric:tabular-nums}
+.order-brief-panel,.order-calendar,.reconciliation-panel,.home-directory{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);container-type:inline-size;font-variant-numeric:tabular-nums}
+.order-brief-panel{position:relative}
+.order-brief-panel iframe{display:block;width:100%;border:0}
+.order-brief-panel iframe.loading{position:absolute;visibility:hidden;height:1px;width:100%;inset:0}
+.brief-state{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.brief-state h2{font-size:var(--type-section);font-weight:650}
+.brief-state span{color:var(--muted)}
+.brief-state button{margin-left:auto}
 .reconciliation-header{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap}
 .reconciliation-title-group{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;min-width:0;margin-inline-end:auto}
 .reconciliation-batch,.issue-context{color:var(--muted);font-size:var(--type-note);overflow-wrap:anywhere}
@@ -228,7 +235,7 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
   .shell.nav-open .nav-backdrop{display:block;position:fixed;inset:0;z-index:25;background:#0b0d1738}
   .home-view{gap:12px;padding-bottom:8px}
   .order-calendar{padding:12px 8px}
-  .reconciliation-panel,.home-directory{padding:12px}
+  .order-brief-panel,.reconciliation-panel,.home-directory{padding:12px}
   .app-directory{grid-template-columns:repeat(2,minmax(0,1fr))}
   .app-entry,.app-unavailable{padding:8px;gap:6px}
   .frame-overlay{padding:22px}
