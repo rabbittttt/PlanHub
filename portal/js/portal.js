@@ -41,7 +41,8 @@ const labels = { ready: '已接入', pending: '待接入', maintenance: '维护�
 let config, calendar, reconciliation, brief, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
-let scoped = false, previousAccount, registryRequest;
+let scoped = false, previousAccount, registryRequest, waitingForSession = false;
+const embedded = window.top !== window;
 
 const accountApps = new Set(['sop', 'vehicle-config']);
 function deliverFrameAccount(entry) {
@@ -468,12 +469,26 @@ async function readRegistry(signal) {
   let transient = true;
   try {
     const response = await fetch('./config/apps.json', {
-      cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+      // Never request an interactive Windows challenge from a nested document.
+      headers: embedded ? {} : { 'X-PlanHub-Login': 'windows' },
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(embedded ? 10000 : 60000)])
     });
+    if (signal.aborted) return false;
     transient = response.status >= 500;
+    if (embedded && response.status === 401 && response.headers.get('PlanHub-Session') === 'required') {
+      waitingForSession = true;
+      clearWorkspace();
+      const title = element('h1', '', '当前页面未获取到工作台登录状态');
+      const open = element('button', 'primary-button', '在新窗口打开工作台');
+      open.type = 'button';
+      open.addEventListener('click', () => window.open(location.href, '_blank', 'noopener,noreferrer'));
+      $('boot-state').replaceChildren(title, open);
+      return false;
+    }
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
     if (signal.aborted) return false;
+    waitingForSession = false;
     const verified = response.headers.get('PlanHub-Account');
     window.planHubFrameAccount.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
     if (verified && window.parent !== window && !window.planHubFrameAccount.current) {
@@ -559,7 +574,7 @@ async function resumeWorkspace() {
     if (scoped) document.body.hidden = true;
     return;
   }
-  const ready = config && (!scoped || await refreshRegistry());
+  const ready = waitingForSession ? await refreshRegistry() : config && (!scoped || await refreshRegistry());
   if (document.hidden) return;
   document.body.hidden = false;
   if (ready && current === 'home') {

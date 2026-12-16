@@ -8,7 +8,7 @@ import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
 import {mirrorContainerLog} from './service-process.mjs';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {createServer,drainServer} from './dev-server.mjs';
+import {createServer,createRequestHandler,drainServer} from './dev-server.mjs';
 import {Readable} from 'node:stream';
 import {probeServiceHealth} from './health-check.mjs';
 import {readRelease} from './release-validation.mjs';
@@ -114,10 +114,15 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
     if(id==='vehicle-config')applications[id].headersForRequest=vehicleHeaders(appAccess,config.vehicleSecret);
   }
   const sopProxy=bindings.sop?{get port(){return bindings.sop.port;},secret:config.sopSecret,user:req=>'b64:'+Buffer.from(req.portalActor,'utf8').toString('base64')}:null;
-  return createServer({
+  const portal=createServer({
     root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,splitPreview:config.preview?.mode==='direct',
     resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
   });
+  if(config.preview?.mode==='direct' && config.windowsPreviewDomain!==undefined){
+    // This handler only has the static shell. No application mounts or controls.
+    portal.serveShell=createRequestHandler({root,portalRoot:payload});
+  }
+  return portal;
 }
 export function releaseSopGateway(spec,publicOrigin){
   return {base_path:'/sop',public_origin:publicOrigin,proxy_secret_env:'SOP_LOCAL_RELEASE_SECRET',allow_writes:true,data_dir:spec.data,source_dir:path.join(spec.shared,'订单汇总'),vehicle_rules_db:spec.vehicleRulesDb,plan_file:path.join(spec.shared,'SOP计划/SOP计划维护.xlsx')};

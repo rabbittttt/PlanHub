@@ -637,9 +637,14 @@ test('switch to Windows authentication automatically keeps the original port and
   const ports=await readJson(path.join(live,'native-ports.json'));
   assert.ok(ports.windowsEntryPid>0);
   const guest=await fetch(ORIGIN);
-  assert.equal(guest.status,401);
-  assert.equal(guest.headers.get('www-authenticate'),'Negotiate');
-  assert.equal((await fetch(ORIGIN,{headers:{Authorization:'Negotiate dGVzdA=='}})).status,403);
+  assert.equal(guest.status,200);
+  assert.equal(guest.headers.get('www-authenticate'),null);
+  const menu=ORIGIN+'/config/apps.json';
+  const headers={'X-PlanHub-Login':'windows'};
+  const direct=await fetch(menu,{headers});
+  assert.equal(direct.status,401);
+  assert.equal(direct.headers.get('www-authenticate'),'Negotiate');
+  assert.equal((await fetch(menu,{headers:{...headers,Authorization:'Negotiate dGVzdA=='}})).status,403);
   assert.equal((await fetch(await browserOrigin(live))).status,200);
   await stopNativePreview(live);
   assert.throws(()=>process.kill(ports.windowsEntryPid,0),{code:'ESRCH'});

@@ -215,9 +215,20 @@ test('Windows identity follows the browser through a pooled HTTP forwarder, neve
   const get=(url,headers={})=>request(external,{url,headers:{Host:'192.0.2.1:4173',...headers}});
   const menu='/config/apps.json',admin='/api/planhub/access';
   const cookie=reply=>reply.headers['set-cookie'][0].split(';')[0];
-  const begin=async()=>cookie(await get('/',{Authorization:'Negotiate c3RhcnQ='}));
-  const finish=async(round,proof)=>cookie(await get('/',{Cookie:round,Authorization:'Negotiate '+proof}));
-  assert.equal((await get('/')).status,401);
+  const login={'X-PlanHub-Login':'windows'};
+  const begin=async()=>cookie(await get(menu,{...login,Authorization:'Negotiate c3RhcnQ='}));
+  const finish=async(round,proof)=>cookie(await get(menu,{...login,Cookie:round,Authorization:'Negotiate '+proof}));
+  for(const path of ['/','/index.html?x=1',menu,admin,'/sop/','/vehicle-config/data','/favicon.ico']){
+    const reply=await get(path);
+    assert.equal(reply.status,['/','/index.html?x=1'].includes(path)?200:401,path);
+    assert.equal(reply.headers['www-authenticate'],undefined);
+  }
+  assert.equal(calls.length,0);
+  const iframe=await get(menu,{...login,'Sec-Fetch-Dest':'iframe'});
+  assert.equal(iframe.status,401);
+  assert.equal(iframe.headers['planhub-session'],'required');
+  assert.equal(iframe.headers['www-authenticate'],undefined);
+  assert.equal((await get(menu,login)).headers['www-authenticate'],'Negotiate');
   const first=await begin(),second=await begin();
   assert.notEqual(first,second);
   const manager={Cookie:await finish(first,'bQ==')};
@@ -245,4 +256,7 @@ test('Windows identity follows the browser through a pooled HTTP forwarder, neve
   assert.equal(sockets.size,1);
   time=9*60*60*1000;
   assert.equal((await get(admin,manager)).status,401);
+  const expired=await get(menu,manager);
+  assert.equal(expired.status,401);
+  assert.equal(expired.headers['www-authenticate'],undefined);
 });

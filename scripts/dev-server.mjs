@@ -52,12 +52,16 @@ export function drainServer(server, {timeoutMs=30000, onTimeout=()=>console.warn
 }
 
 /** Actor selection belongs to the launcher. The preview UI flag never grants access. */
-export function createServer({
+export function createServer(options) {
+  return http.createServer(createRequestHandler(options));
+}
+
+export function createRequestHandler({
   root = PROJECT_ROOT, portalRoot = path.join(root, 'portal'), sopProxy = null, applications = null,
   runtime = null, appAccess = null, resolveActor = null, accountParentOrigin = null, localPreview = false, splitPreview = false
 } = {}) {
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
-  return http.createServer(async (request, response) => {
+  return async (request, response) => {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     const send = (status, message, extra = {}) => {
       const body = Buffer.from(message);
@@ -188,7 +192,7 @@ export function createServer({
       if (['EACCES', 'EPERM'].includes(error.code)) return send(403, 'Forbidden');
       send(500, 'Unable to read preview file');
     }
-  });
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -73,7 +73,15 @@ function windowsRequest(request,config){
   return ['GET','HEAD'].includes(request.method)||Boolean(h.origin&&h['sec-fetch-site']?.[0]!=='cross-site');
 }
 
-export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate}){
+// A plain HTTP forwarder may not include Sec-Fetch-Dest. Let the portal
+// determine top-level vs embedded before any browser authentication prompt.
+function shellRequest(request){
+  const path=request.url.split('?',1)[0];
+  return ['GET','HEAD'].includes(request.method)&&
+    (/^\/(?:index\.html)?$/.test(path)||/^\/(?:js\/[\w-]+\.js|css\/[\w-]+\.css|assets\/[\w-]+\.(?:png|svg|ico))$/.test(path));
+}
+
+export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate,serveShell}){
   const preview=validatePreviewConfig(config);
   if(!Number.isInteger(targetPort)||targetPort<1||targetPort>65535)throw new Error('Invalid authenticated preview portal port.');
   const active=new Set();
@@ -95,10 +103,15 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       if(windows){
         if(!authenticate||!windowsRequest(request,config))actor=null;
         else {
+          if(serveShell&&shellRequest(request))return serveShell(request,response);
           try{actor=await authenticate(request,response);}
           catch{return send(503,'Windows 身份核验暂不可用。');}
           if(response.destroyed)return;
-          if(actor===401)return send(401,'请使用 Windows 域账号登录。');
+          if(actor===401){
+            request.resume();
+            response.setHeader('PlanHub-Session','required');
+            return send(401,'工作台会话不可用');
+          }
           if(actor===503)return send(503,'Windows 身份核验暂不可用。');
           if(typeof actor!=='string')actor=null;
         }
@@ -150,7 +163,7 @@ function listen(server,port,host){return new Promise((resolve,reject)=>{const fa
 export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0.0.0',allowControl=false,authenticate}={}){
   validatePreviewConfig(config);
   await listen(portal,0,'127.0.0.1');
-  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate});
+  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell});
   const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
   const stopPortal=()=>{
     if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}

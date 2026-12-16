@@ -86,6 +86,8 @@ class AppNavigationTests(unittest.TestCase):
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
+                if path == '/config/apps.json' and getattr(owner, 'session_required', False):
+                    self.send_header('PlanHub-Session', 'required')
                 if path == '/config/apps.json' and getattr(owner, 'verified', None):
                     self.send_header('PlanHub-Account', owner.verified)
                 if path == '/config/apps.json' and owner.local_preview:
@@ -126,6 +128,41 @@ class AppNavigationTests(unittest.TestCase):
 
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
+
+    def test_embedded_session_never_requests_windows_prompt(self):
+        logins = []
+        def registry(request):
+            if request.url.endswith('/config/apps.json'):
+                logins.append(request.headers.get('x-planhub-login'))
+        self.page.on('request', registry)
+        self.session_required = True
+        self.status['/config/apps.json'] = 401
+        self.page.goto(self.origin + '/alpha/')
+        self.page.evaluate("""() => {
+            const frame = document.createElement('iframe');
+            frame.id='embedded';
+            frame.src='/#/home';
+            frame.style='width:100%;height:90vh;border:none';
+            document.body.appendChild(frame);
+        }""")
+        frame = self.page.frame_locator('#embedded')
+        button = frame.get_by_role('button', name='在新窗口打开工作台')
+        button.wait_for()
+        self.page.evaluate("""() => document.querySelector('#embedded').contentWindow.postMessage(
+          {account:'owner', roleCode:1, roleName:'管理员'},location.origin)""")
+        self.assertEqual(frame.locator('#app-nav a').count(), 0)
+        self.assertTrue(frame.locator('#access-manage').is_hidden())
+        self.assertEqual(logins, [None])
+        self.session_required = False
+        self.status.pop('/config/apps.json')
+        self.verified = 'owner'
+        self.config['platform'].update(accessScope='a'*64, canManageAccess=True)
+        self.page.frames[1].evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        frame.locator('#access-manage').wait_for()
+        self.assertEqual(logins, [None, None])
+        self.page.goto(self.origin + '/#/home')
+        self.page.wait_for_selector('#access-manage')
+        self.assertEqual(logins[-1], 'windows')
 
     def test_direct_employee_reaches_children_without_a_parent_message(self):
         self.verified = 'employee7'

@@ -84,13 +84,19 @@ export function windowsAuth(worker,origin,clock=Date.now){
     const cookies=cookieParts(request.headers.cookie);
     const sessionId=readCookie(cookies,sessionName);
     const session=sessions.get(sessionId);
-    const authorization=request.headers.authorization;
+    // Only a top-level registry request explicitly asks to negotiate.
+    // This flag controls the browser prompt only. It never grants access.
+    const login=request.method==='GET' && request.url==='/config/apps.json' &&
+      request.headers['x-planhub-login']==='windows' &&
+      !['iframe','frame'].includes(request.headers['sec-fetch-dest']);
+    const authorization=login && request.headers.authorization;
     // Strip portal-only credentials before forwarding to any application.
     delete request.headers.authorization;
     const keep=cookies.filter(c=>![sessionName,roundName].includes(c.split('=',1)[0])).join('; ');
     if(keep)request.headers.cookie=keep;
     else delete request.headers.cookie;
     if(!authorization && session && session.expires>clock())return session.employee;
+    if(!login)return 401;
     const challenge=token=>{
       response.setHeader('WWW-Authenticate',token?'Negotiate '+token:'Negotiate');
       return 401;
