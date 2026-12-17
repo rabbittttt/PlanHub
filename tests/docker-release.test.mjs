@@ -62,7 +62,7 @@ test('delivery packages unchanged releases, Windows runtime and Linux materials 
   const {manifest,releases,bindings}=await validateDelivery(destination,{requireComplete:true}),compose=JSON.parse(await readFile(path.join(destination,'compose.json')));
   assert.deepEqual(Object.keys(bindings).sort(),['boutique','leads','planhub']);
   assert.deepEqual(Object.keys(compose.services.planhub.depends_on).sort(),['boutique','leads','network']);
-  for(const name of ['health-check.mjs','runtime_requirements.py','windows-entry.mjs','windows-entry.ps1','windows-entry.cs'])assert.ok(manifest.files['launcher/'+name],name);
+  for(const name of ['health-check.mjs','runtime_requirements.py','windows-entry.mjs','windows-entry.ps1','windows-entry.cs','hima-preview.mjs'])assert.ok(manifest.files['launcher/'+name],name);
   for(const [name,hash] of Object.entries(manifest.files))assert.equal(await hashFile(path.join(destination,name)),hash);
   assert.deepEqual(manifest.applications,['planhub','leads','boutique']);assert.equal(manifest.complete,true);
   assert.equal(compose.services.leads.network_mode,'service:network');assert.equal(compose.services.leads.pull_policy,'never');

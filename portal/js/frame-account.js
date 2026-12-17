@@ -2,6 +2,7 @@
 window.planHubFrameAccount = (() => {
   let identity = null;
   let configured = false;
+  let delegated = false;
   let extraOrigin = null;
   let pending = null;
   let verifiedAccount = null, reported = null;
@@ -13,27 +14,33 @@ window.planHubFrameAccount = (() => {
   }
   function update(data) {
     const text = value => typeof value === 'string' ? value.trim() : '';
-    const account = text(data.account);
+    const raw = text(data.account);
+    const account = delegated ? raw.split('\\').at(-1).split('@')[0].toLowerCase() : raw;
     // A verified session only needs the parent's account for comparison.
     // Parent role fields never grant privileges in this mode.
     const roleCode = verifiedAccount ? 'member' : Number.isSafeInteger(data.roleCode) ? String(data.roleCode) : text(data.roleCode);
     const roleName = verifiedAccount ? '成员' : text(data.roleName);
     const valid = [account, roleCode, roleName].every(field => field && field.length <= 100 && !/[\x00-\x1f\x7f]/.test(field));
-    reported = valid ? {account, roleCode, roleName} : null;
+    const employee = /^[a-z0-9][a-z0-9_.-]{0,99}$/.test(account) && account !== 'local-debug';
+    reported = valid && (!delegated || employee) ? {account, roleCode, roleName} : null;
     identity = match(reported);
     window.dispatchEvent(new Event('planhub-account-change'));
+  }
+  function accepts(origin) {
+    return origin === extraOrigin || (!delegated && origin === location.origin);
   }
   window.addEventListener('message', event => {
     if (window.parent === window || event.source !== window.parent ||
         !/^https?:\/\//.test(event.origin) ||
-        (configured && event.origin !== location.origin && event.origin !== extraOrigin)) return;
+        (configured && !accepts(event.origin))) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'account')) return;
     if (!configured) pending = {origin:event.origin, value:data};
     else update(data);
   });
   return {
-    configure(origin, verified) {
+    configure(origin, verified, fromHima = false) {
+      if (fromHima && (!origin || window.parent === window)) throw new Error('HIMA 来源无效');
       verifiedAccount = verified || null;
       // Direct navigation has no parent to send the employee to the child apps.
       if (window.parent === window && verifiedAccount) {
@@ -42,6 +49,7 @@ window.planHubFrameAccount = (() => {
       identity = match(reported);
       if (configured) return;
       configured = true;
+      delegated = fromHima;
       extraOrigin = origin;
       if (!extraOrigin && window.parent !== window) {
         const parentUrl = location.ancestorOrigins?.[0] || document.referrer;
@@ -49,7 +57,7 @@ window.planHubFrameAccount = (() => {
           try { extraOrigin = new URL(parentUrl).origin; } catch { /* No usable parent origin. */ }
         }
       }
-      if (pending && (pending.origin === location.origin || pending.origin === extraOrigin)) update(pending.value);
+      if (pending && accepts(pending.origin)) update(pending.value);
       pending = null;
     },
     useLocalPreview() {

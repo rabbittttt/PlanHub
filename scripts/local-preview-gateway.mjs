@@ -2,6 +2,7 @@
 import http from 'node:http';
 import {timingSafeEqual} from 'node:crypto';
 import {headersWithoutHop,forwardRequest} from './proxy-request.mjs';
+import {validateHimaPreview} from './hima-preview.mjs';
 
 export const LOCAL_PREVIEW_PORT=4173;
 export const LOCAL_PREVIEW_ORIGIN=`http://127.0.0.1:${LOCAL_PREVIEW_PORT}`;
@@ -20,6 +21,7 @@ export function validatePreviewConfig(config,{allowLegacy=false}={}){
     if(!['http:','https:'].includes(url.protocol)||url.origin!==config.previewGatewayOrigin||url.origin===LOCAL_PREVIEW_ORIGIN)
       throw new Error('previewGatewayOrigin must be the exact external workbench origin.');
   }
+  validateHimaPreview(config);
   return preview;
 }
 
@@ -80,7 +82,7 @@ function shellRequest(request){
     (/^\/(?:index\.html)?$/.test(path)||/^\/(?:js\/[\w-]+\.js|css\/[\w-]+\.css|assets\/[\w-]+\.(?:png|svg|ico))$/.test(path));
 }
 
-export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate,serveShell}){
+export function createLocalPreviewGateway({config,targetPort,allowControl=false,debug=false,authenticate,serveShell,hima}){
   const preview=validatePreviewConfig(config);
   if(!Number.isInteger(targetPort)||targetPort<1||targetPort>65535)throw new Error('Invalid authenticated preview portal port.');
   const active=new Set();
@@ -94,6 +96,7 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
     const direct=preview.mode==='direct';
     const control=allowControl&&['/api/portal/health','/api/portal/stop','/api/portal/update-applications'].includes(request.url);
     let actor=preview.user;
+    let fromHima=false;
     if(debug){
       const publicOrigin='http://127.0.0.1:'+request.socket.localPort;
       if(!direct||request.socket.remoteAddress!=='127.0.0.1'||!permitted(request,{publicOrigin}))actor=null;
@@ -102,8 +105,15 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       if(windows){
         if(!authenticate||!windowsRequest(request,config))actor=null;
         else {
-          if(serveShell&&shellRequest(request))return serveShell(request,response);
-          try{actor=await authenticate(request,response);}
+          if(serveShell&&shellRequest(request)){
+            if(hima)request.himaFrame=hima.open(request);
+            return serveShell(request,response);
+          }
+          if(hima&&request.url==='/api/planhub/hima')return hima.bind(request,response);
+          const employee=hima?.resolve(request,response);
+          if(employee===null)return send(403,'HIMA 会话无效或无权访问');
+          fromHima=employee!==undefined;
+          try{actor=fromHima?employee:await authenticate(request,response);}
           catch{return send(503,'Windows 身份核验暂不可用。');}
           if(response.destroyed)return;
           if(actor===401){
@@ -122,6 +132,10 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       return;
     }
     const headers=withoutTransportIdentity(request.headers,{allowControl:control});
+    if(fromHima){
+      delete headers.cookie;
+      delete headers.referer;
+    }
     if(direct&&!control){
       delete headers.authorization;
       if(headers.origin)headers.origin=config.publicOrigin;
@@ -140,6 +154,10 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       const clean=withoutTransportIdentity(incoming);
       if(windows){
         delete clean['www-authenticate'];
+        if(fromHima){
+          delete clean['set-cookie'];
+          clean['referrer-policy']='no-referrer';
+        }
         if(clean['set-cookie']){
           clean['set-cookie']=[...(response.getHeader('set-cookie')||[])].concat(
             clean['set-cookie'].filter(c=>!/^PlanHubWin(?:Session|Round)=/i.test(c)));
@@ -162,7 +180,7 @@ function listen(server,port,host){return new Promise((resolve,reject)=>{const fa
 export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0.0.0',allowControl=false,authenticate}={}){
   validatePreviewConfig(config);
   await listen(portal,0,'127.0.0.1');
-  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell});
+  const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell,hima:portal.hima});
   const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
   const stopPortal=()=>{
     if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}

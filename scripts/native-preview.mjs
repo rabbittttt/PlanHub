@@ -3,7 +3,7 @@ import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {access,lstat,open,readdir,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
+import {access,lstat,open,readdir,readFile,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs,promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -155,6 +155,10 @@ export async function loadNativePlan(packageRoot,runtimeRoot,{directConfig,probe
     const endpoint=previewEndpoint(source,PORT);
     if(source.windowsPreviewDomain!==undefined){
       if(process.platform!=='win32'||!gatewayOrigin)throw new Error('Windows preview requires an external workbench origin on Windows.');
+      if(source.himaPostMessage===true){
+        const shell=await readFile(path.join(delivery.releases.planhub.payload,'index.html'),'utf8');
+        if(!shell.includes('<!--planhub-hima-->'))throw new Error('此门户版本不支持 HIMA 内嵌工号。请在 A 更新工作台，选择 1 打包全部程序。');
+      }
       for(const file of ['windows-entry.ps1','windows-entry.cs']){
         if(!delivery.manifest.files['launcher/'+file])throw new Error('Windows entry is missing from this delivery: '+file);
       }
@@ -671,6 +675,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   if(switchedAt)console.log('从请求停止旧服务到确认新版本就绪共 '+receipt.switchSeconds+' 秒。');
   console.log('本次试运行版本回执：'+receiptFile);
   if(config.windowsPreviewDomain)console.log('Windows 域认证已启用，现有转发目标：'+config.publicOrigin+'，工作台网址：'+plan.gatewayOrigin+'/');
+  if(config.preview.mode==='direct'&&config.himaPostMessage===true)console.log('已启用 HIMA 内嵌工号，直接信任来自 '+config.accountParentOrigin+' 的前端工号。仅限受信内网使用。');
   return {reused,port:plan.port,instanceId:current.instanceId};
 }
 

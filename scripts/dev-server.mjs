@@ -159,6 +159,15 @@ export function createRequestHandler({
         info = await stat(candidate);
       }
       if (!info.isFile() || !Object.hasOwn(STATIC_MIME_TYPES, path.extname(candidate).toLowerCase())) return send(404, 'Not found');
+      if (request.himaFrame && !mount && candidate === path.join(resolvedBase, 'index.html')) {
+        // Render the workbench's own bootstrap slot only. No child response is modified.
+        const {ticket,parentOrigin} = request.himaFrame;
+        const template = await readFile(candidate, 'utf8');
+        const meta = '<meta name="planhub-hima" content="' + ticket + '" data-parent="' + encodeURIComponent(parentOrigin) + '">';
+        return send(200, template.replace('<!--planhub-hima-->', meta), {
+          'Content-Type':'text/html; charset=utf-8', 'Referrer-Policy':'no-referrer', 'Cache-Control':'private, no-store'
+        });
+      }
       if (appAccess && !mount && path.relative(resolvedBase, candidate).toLowerCase() === path.join('config', 'apps.json')) {
         const registry = JSON.parse((await readFile(candidate, 'utf8')).replace(/^\uFEFF/, ''));
         return send(200, JSON.stringify(appAccess.registry(request.portalActor, registry)), {

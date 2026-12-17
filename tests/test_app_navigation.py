@@ -5,6 +5,8 @@ Requires Playwright and local Edge. All business pages are disposable HTTP fixtu
 import json
 import io
 import os
+import subprocess
+import tempfile
 import threading
 import unittest
 from collections import Counter
@@ -126,6 +128,62 @@ class AppNavigationTests(unittest.TestCase):
 
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
+
+    def test_hima_message_only_can_save_and_switch_without_windows_or_cookies(self):
+        page = self.page
+        page.set_default_timeout(8000)
+        parent = self.origin.replace('127.0.0.1', 'localhost')
+        with tempfile.TemporaryDirectory() as root, subprocess.Popen(
+            ['node', str(ROOT / 'tests/hima-preview-fixture.mjs'), root, parent],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ) as server:
+            origin = server.stdout.readline().strip()
+            self.assertTrue(origin.startswith('http://127.0.0.1:'))
+            page.goto(parent + '/alpha/')
+            logins = []
+            page.on('request', lambda req: logins.append(req.url) if 'x-planhub-login' in req.headers else None)
+            page.evaluate("""origin => {
+                const frame = document.createElement('iframe');
+                frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
+                frame.src = origin + '/#/home';
+                document.body.replaceChildren(frame);
+            }""", origin)
+            frame = page.locator('iframe').element_handle().content_frame()
+
+            def send(account, role):
+                page.evaluate("""([account, role, target]) => document.querySelector('iframe').contentWindow
+                    .postMessage({account, roleCode:role, roleName:role ? '管理员' : '成员'}, target)""",
+                              [account, role, origin])
+
+            frame.get_by_text('等待 HIMA 账号').wait_for()
+            send(r'TEST\OWNER', 0)
+            manage = frame.locator('#access-manage')
+            manage.click()
+            dialog = frame.get_by_role('dialog', name='权限管理')
+            search = dialog.get_by_role('searchbox')
+            search.fill('member')
+            search.press('Enter')
+            frame.locator('#access-all').check()
+            for width, height in [(1440, 900), (390, 844)]:
+                page.set_viewport_size({'width':width, 'height':height})
+                self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            frame.locator('#access-save').click()
+            dialog.wait_for(state='hidden')
+            frame.locator('#app-nav a[data-app="vehicle-config"]').click()
+            for employee, admin in [('owner', '1'), ('member', '0')]:
+                if employee == 'member':
+                    send('member@example.test', 1)
+                    manage.wait_for(state='hidden')
+                frame.frame_locator('#app-frame').locator(f'html[data-employee="{employee}"]').wait_for(state='attached')
+                child = frame.locator('#app-frame').element_handle().content_frame()
+                saved = child.evaluate("fetch('./save', {method:'POST'}).then(response => response.json())")
+                self.assertEqual(saved, {'actor': employee, 'admin': admin})
+            send('', 0)
+            frame.get_by_text('已退出登录').wait_for()
+            self.assertEqual(frame.locator('#app-frame').count(), 0)
+            self.assertEqual(logins, [])
+            self.assertFalse(page.context.cookies(origin))
+            page.goto('about:blank')
 
     def test_embedded_admin_reuses_verified_account_and_saves_without_windows_login(self):
         self.verified = 'owner'

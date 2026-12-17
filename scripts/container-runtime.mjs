@@ -13,6 +13,7 @@ import {Readable} from 'node:stream';
 import {probeServiceHealth} from './health-check.mjs';
 import {readRelease} from './release-validation.mjs';
 import {validatePreviewConfig,startLocalPreviewPortal} from './local-preview-gateway.mjs';
+import {createHimaPreview} from './hima-preview.mjs';
 
 export async function readJson(file){
   const contents=await readFile(file,'utf8');
@@ -132,6 +133,10 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   if(config.preview?.mode==='direct' && config.windowsPreviewDomain!==undefined){
     // This handler only has the static shell. No application mounts or controls.
     portal.serveShell=createRequestHandler({root,portalRoot:payload});
+    if(config.himaPostMessage===true){
+      const ids=Object.keys(bindings).filter(id=>id!=='planhub');
+      portal.hima=createHimaPreview(config.accountParentOrigin,ids,(actor,id)=>appAccess.allows(actor,id));
+    }
   }
   return portal;
 }

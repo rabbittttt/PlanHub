@@ -68,7 +68,7 @@ async function fixture(t,{dynamic=true,staticChild=false}={}){
   const bindings={planhub:{type:'static',port:4173,healthPath:'/'}},apps=[];
   if(dynamic){bindings['vehicle-config']={type:'service',sharedDataDirectory:'车型配置',port,healthPath:'/healthz',healthExpected:{ok:true,app:'vehicle-config'},arguments:['-B','{payload}/server.py','--port','{port}','--data-dir','{data}'],environment:{}};apps.push({id:'vehicle-config',enabled:true});}
   if(staticChild){bindings.leads={type:'static',port,healthPath:'/',stripPrefix:true};apps.push({id:'leads',enabled:true});}
-  await release(packageRoot,'planhub',{'index.html':'<title>Fixture portal</title>','config/apps.json':JSON.stringify({groups:[{apps}]})});
+  await release(packageRoot,'planhub',{'index.html':'<title>Fixture portal</title><!--planhub-hima-->','config/apps.json':JSON.stringify({groups:[{apps}]})});
   if(dynamic)await release(packageRoot,'vehicle-config',{'server.py':'# Immutable fixture, never executed by tests.\n','requirements.txt':''},'service');
   if(staticChild)await release(packageRoot,'leads',{'index.html':'Fixture static application'});
   await put(path.join(packageRoot,'bindings.json'),bindings);
@@ -629,7 +629,12 @@ test('switch to Windows authentication automatically keeps the original port and
   await put(path.join(f.packageRoot,'delivery.json'),{...f.manifest,files});
   const launch=()=>switchNativePreview(f.packageRoot,live,'DEPT\\user',{settleMs:100,timeoutMs:30000});
   const old=await launch();
-  await put(path.join(live,'config.json'),{...source,windowsPreviewDomain:'TEST'});
+  const windows={...source,windowsPreviewDomain:'TEST',himaPostMessage:true};
+  await put(path.join(live,'config.json'),windows);
+  await assert.rejects(launch(),/accountParentOrigin/);
+  assert.equal((await probePortal(PORT)).instanceId,old.instanceId);
+  const parent='http://manager.example';
+  await put(path.join(live,'config.json'),{...windows,accountParentOrigin:parent});
   const receipt=await launch();
   assert.equal(receipt.port,PORT);
   assert.notEqual(receipt.instanceId,old.instanceId);
@@ -639,6 +644,9 @@ test('switch to Windows authentication automatically keeps the original port and
   const guest=await fetch(ORIGIN);
   assert.equal(guest.status,200);
   assert.equal(guest.headers.get('www-authenticate'),null);
+  assert.doesNotMatch(await guest.text(),/name="planhub-hima"/);
+  const embedded=await fetch(ORIGIN,{headers:{Referer:parent+'/home','Sec-Fetch-Dest':'iframe'}});
+  assert.match(await embedded.text(),/name="planhub-hima"/);
   const menu=ORIGIN+'/config/apps.json';
   const headers={'X-PlanHub-Login':'windows'};
   const direct=await fetch(menu,{headers});

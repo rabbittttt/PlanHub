@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "accountParentOrigin": null,
+  "himaPostMessage": false,
   "accessAdmins": [],
   "appAccess": [],
   "publicOrigin": "https://planhub.example.invalid",

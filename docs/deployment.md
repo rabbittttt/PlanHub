@@ -96,7 +96,9 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
    **同事通过 Windows 工号访问。** B 机和同事电脑使用同一 Windows 域，现有转发程序没有登录认证时，可用[Windows 域认证入口](#windows-域认证入口)。B 本机配置一次，无需逐人确认。
 
-   **已有公司认证网关。** 由 B 本机网关向 `127.0.0.1:4173` 转发。复用 HIMA Manager 登录时，见[内嵌工作台](#hima-manager-内嵌工作台)。
+   **同事从 HIMA Manager 进入。** 如果同一个地址还要支持独立窗口通过 Windows 登录，按[内嵌工作台](#hima-manager-内嵌工作台)设置。
+
+   **已有公司认证网关。** 已由网关认证全部请求时，不设置 `windowsPreviewDomain`，保持 `himaPostMessage` 关闭。B 本机网关将请求转给 `127.0.0.1:4173`，保留外部 Host 和 Origin，逐次覆盖 `X-PlanHub-User` 和 `X-PlanHub-Key`。密钥仅在服务端使用。
 
    **正式版首次指定管理员。** 在 B 的 `planhub-runtime/config.json` 中设置顶层字段 `accessAdmins`。下面的示例指定两位管理员，请替换为真实账号，保留其他字段。
 
@@ -131,15 +133,26 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 
 ### HIMA Manager 内嵌工作台
 
-内嵌页不会要求用户再登录 Windows。HIMA 前端沿用原来的 `postMessage`，发送 `{account, roleCode, roleName}`。工作台用工号核对账号，按 B 机名单显示应用和“权限管理”。切换账号或退出时清空旧工作区。
+适用于 B 机用 **preview.cmd** 直接试运行。HIMA 内嵌和浏览器直连共用同一个工作台地址和端口。内嵌时使用 HIMA 发来的工号，允许按名单查看、编辑和管理权限。直接打开工作台地址仍走 Windows 认证。
 
-**要让第一次打开就能用，需由转发同事接入 HIMA 已有的服务端登录状态。** 只传这三个前端字段时，工作台无法确认当前用户，重新打包也无法补上这一步。
+**此选项默认关闭，仅供接受工号冒用风险的受信内网使用。** 启用后工作台信任前端上报的工号，服务端无法证明工号属于当前访问者。冒用管理员工号可获得该管理员的权限。Docker 正式入口不启用此功能。
 
-1. 转发同事从 HIMA 已登录的服务端会话取得真实工号。将工作台所有路径转到 B 本机的 `127.0.0.1:4173`，保留外部 Host、Origin、请求方式和请求体。每次转发都覆盖 `X-PlanHub-User` 为真实工号、`X-PlanHub-Key` 为 B 的 `planhub-runtime/config.json` 中已有的 `proxySecret`。密钥只在服务端使用，不能放进页面或消息。
-2. 确认转发已就绪后，在 B 备份 `planhub-runtime/config.json`。将 `publicOrigin` 设为内嵌工作台的网址来源，将 `accountParentOrigin` 设为 HIMA 父页面的网址来源。两项均只填协议、主机及非默认端口。使用网关时移除 `windowsPreviewDomain`，让独立窗口和内嵌页都走公司认证入口。保存后运行新包的 **preview.cmd**。
-3. 从 HIMA 进入，管理员点左下角盾牌核对授权。换普通成员登录，确认管理入口隐藏，在授权应用里验证保存。内嵌和独立窗口均沿用各应用的写入规则。
+1. **A 机更新程序。** 同步工作台代码，双击 **发布应用.bat**。已有兼容的完整包时选 **1**，首次交付或需要新环境时选 **0**。把新版本文件夹整个复制到 B 的 `planhub-runtime/` 旁边，保留原完整包。
+2. **B 机设置来源。** 备份并打开 `planhub-runtime/config.json`。保留现有的 `publicOrigin` 和 `windowsPreviewDomain`。还没配置 Windows 入口时，先按[下方第 2 步](#windows-域认证入口)补齐。将以下两项合并到配置顶层，已有字段直接改值。把示例换成**直接嵌入工作台的 HIMA 页面**的协议、主机及非默认端口。例如 HIMA 页面为 `http://manager.example.internal:8080/home`，只填到端口。
 
-若 B 仍使用下方 Windows 入口，内嵌页只能静默复用浏览器已携带的有效工作台会话。显示“工作台未收到服务端登录信息”时，先确认第 1 步是否已接通。显示“等待匹配的门户账号”时，检查父页面来源及两端工号是否一致。
+   ```json
+   {
+     "himaPostMessage": true,
+     "accountParentOrigin": "http://manager.example.internal:8080"
+   }
+   ```
+
+3. **B 机切换。** 保存配置，等正在编辑、导入或导出的操作结束，双击新包的 **preview.cmd**。无需改转发端口。看到“已启用 HIMA 内嵌工号”后刷新 HIMA 页面。工作台不要求额外登录、跨站 Cookie 或 HIMA 服务端身份头。
+4. **验证两种入口。** 从 HIMA 进入，用已授权的管理员打开左下角盾牌。切换普通成员，确认盾牌消失，打开已授权的应用验证保存和操作人。再用独立窗口打开工作台地址，确认使用当前 Windows 账号。浏览器可能自动完成域登录。
+
+显示“等待 HIMA 账号”时，检查 HIMA 是否在工作台加载和切换账号时发送 `{account, roleCode, roleName}`，退出时发送空工号。显示“工作台未收到服务端登录信息”时，检查 `accountParentOrigin` 是否正确、首次加载 iframe 的 `Referer` 是否保留。转发程序应透传原请求和响应。内嵌应用地址仅在当前会话内有效，请分享工作台入口。
+
+要关闭此功能，将 `himaPostMessage` 改回 `false`，保存后重新运行 **preview.cmd**。
 
 ### Windows 域认证入口
 

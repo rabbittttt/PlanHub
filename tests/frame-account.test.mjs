@@ -11,7 +11,7 @@ function portal(embedded, referrer=embedded ? 'https://outer.example' : '', ance
   window.parent = embedded ? {} : window;
   vm.runInNewContext(script, {window, Event, URL, location:{origin,ancestorOrigins:ancestors}, document:{referrer}});
   return {
-    configure: (origin, verified) => window.planHubFrameAccount.configure(origin, verified),
+    configure: (...args) => window.planHubFrameAccount.configure(...args),
     preview: () => window.planHubFrameAccount.useLocalPreview(),
     message(data, source=window.parent, origin=parentOrigin) {
       window.dispatchEvent(Object.assign(new Event('message'), {data, source, origin}));
@@ -44,6 +44,24 @@ test('a nested portal retains the immediate parent account until SOP loads or re
   assert.equal(app.read().account, 'bob');
   app.message({account:''});
   assert.equal(app.read().account, '');
+});
+
+test('HIMA accepts all three fields from the configured parent only and clears invalid accounts', () => {
+  const app = portal(true);
+  const message = {account:'DEPT\\OWNER', roleCode:0, roleName:'成员'};
+  app.message(message);
+  app.configure('https://outer.example', null, true);
+  assert.deepEqual(app.read(), {account:'owner', roleCode:'0', roleName:'成员'});
+  app.message({...message,account:'intruder'}, undefined, 'https://workbench.example');
+  app.message({...message,account:'intruder'}, {});
+  assert.equal(app.read().account, 'owner');
+  app.message({...message,account:'Bob@example.test'});
+  assert.equal(app.read().account, 'bob');
+  app.message({...message,account:'local-debug'});
+  assert.equal(app.read().account, '');
+  app.message({account:'owner'});
+  assert.equal(app.read().account, '');
+  assert.throws(()=>portal(false).configure('https://outer.example', null, true),/HIMA/);
 });
 
 test('an early parent account must match the verified employee and cannot supply an administrator role', () => {

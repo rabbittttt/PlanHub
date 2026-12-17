@@ -349,3 +349,92 @@ test('embedded Windows preview silently reuses a verified session for menus, per
   assert.equal((await write('/sop/save',member,{})).status,403);
   assert.equal(calls.length,2);
 });
+
+test('HIMA handoff is opt-in, scoped to one parent and independent from standalone Windows login',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  config.previewGatewayOrigin='http://192.0.2.2:4173';
+  config.windowsPreviewDomain='EXAMPLE';
+  config.accountParentOrigin='http://manager.example';
+  config.accessAdmins=['owner'];
+  config.appAccess=[{accounts:['member','owner'],apps:['vehicle-config']},{accounts:['owner'],apps:['sop']}];
+  const shell='<head><!--planhub-hima--></head>';
+  const headers={Host:'192.0.2.2:4173'};
+  const parent={...headers,Referer:config.accountParentOrigin+'/dashboard','Sec-Fetch-Dest':'iframe'};
+  const verifier={step:()=>assert.fail('Unexpected Windows authentication')};
+  const original=await fixture(t,config,windowsAuth(verifier,config.previewGatewayOrigin));
+  await writeFile(path.join(original.directory,'index.html'),shell);
+  assert.equal((await request(original.port,{headers:parent})).body,shell);
+  const enabled={...config,himaPostMessage:true};
+  assert.throws(()=>validatePreviewConfig({...enabled,accountParentOrigin:null}),/accountParentOrigin/);
+  assert.throws(()=>validatePreviewConfig({...enabled,windowsPreviewDomain:undefined}),/windowsPreviewDomain/);
+  assert.throws(()=>validatePreviewConfig({...enabled,himaPostMessage:'true'}),/boolean/);
+  const {port,directory,calls}=await fixture(t,enabled,windowsAuth(verifier,config.previewGatewayOrigin));
+  await writeFile(path.join(directory,'index.html'),shell);
+  const menu='/config/apps.json',admin='/api/planhub/access',handoff='/api/planhub/hima';
+  const get=(url,extra)=>request(port,{url,headers:{...headers,...extra}});
+  const write=(url,extra,method='POST',body)=>request(port,{url,method,body,
+    headers:{...headers,Origin:config.previewGatewayOrigin,'Content-Type':'application/json',...extra}});
+  for(const source of [{},{...parent,Referer:'http://other.example/'},{...parent,'Sec-Fetch-Dest':'document'}])
+    assert.equal((await get('/',source)).body,shell);
+  const login=await get(menu,{'X-PlanHub-Login':'windows'});
+  assert.equal(login.status,401);
+  assert.equal(login.headers['www-authenticate'],'Negotiate');
+  const open=async (source=parent)=>{
+    const embedded=await get('/',source);
+    assert.equal(embedded.headers['www-authenticate'],undefined);
+    assert.equal(embedded.headers['set-cookie'],undefined);
+    return embedded.body.match(/name="planhub-hima" content="([a-f0-9]{48})"/)[1];
+  };
+  // A plain HTTP intranet address may have no Fetch Metadata headers.
+  const ticket=await open(),second=await open({Referer:config.accountParentOrigin+'/'});
+  assert.notEqual(ticket,second);
+  const bind=(key,seq,account,extra)=>write(handoff,{'X-PlanHub-Hima-Ticket':key,'X-PlanHub-Hima-Sequence':seq,
+    'X-PlanHub-Hima-Account':account,...extra});
+  assert.equal((await bind(ticket,1,'owner',{Origin:'http://other.example'})).status,403);
+  assert.equal((await bind('wrong',1,'owner')).status,403);
+  assert.equal((await bind(ticket,1,'local-debug')).status,403);
+  const signIn=async (key,seq,actor)=>{
+    const reply=await bind(key,seq,actor);
+    assert.equal(reply.status,200);
+    const session={'X-PlanHub-Hima-Session':JSON.parse(reply.body).session};
+    const registry=await get(menu,session);
+    assert.equal(registry.headers['planhub-account'],actor);
+    assert.equal(JSON.parse(registry.body).platform.canManageAccess,actor==='owner');
+    const paths=JSON.parse(registry.headers['planhub-hima-paths']);
+    return {session,paths,save:'/hima-apps/'+paths['vehicle-config']+'/vehicle-config/api/save'};
+  };
+  const owner=await signIn(ticket,2,'owner'),other=await signIn(second,1,'member');
+  assert.notEqual(owner.save,other.save);
+  assert.equal(other.paths.sop,undefined);
+  assert.equal((await get(admin,other.session)).status,403);
+  assert.equal((await get(admin,{'X-PlanHub-Hima-Session':owner.paths.sop})).status,403);
+  assert.equal((await get(owner.save,{'Sec-Fetch-Dest':'document'})).status,403);
+  assert.equal((await write(owner.save.replace('/vehicle-config/','/sop/'))).status,403);
+  assert.equal((await write(owner.save,{Origin:config.accountParentOrigin})).status,403);
+  assert.equal((await write(owner.save,{'Sop-Frame-Identity':encodeURIComponent(JSON.stringify({account:'member'}))})).status,403);
+  const saved=await write(owner.save,{Cookie:'PlanHubWinSession=other',Referer:owner.save},'POST','{"update":1}');
+  assert.equal(saved.status,201);
+  assert.equal(calls[0].headers['x-config-user'],'owner');
+  assert.equal(calls[0].headers['x-config-admin'],'1');
+  assert.equal(calls[0].headers.cookie,undefined);
+  assert.equal(calls[0].headers.referer,undefined);
+  assert.equal(calls[0].path,'/api/save');
+  assert.equal(calls[0].body,'{"update":1}');
+  assert.equal((await write(other.save,{'X-Config-Admin':'1'})).status,201);
+  assert.equal(calls[1].headers['x-config-admin'],'0');
+  const {revision,members}=JSON.parse((await get(admin,owner.session)).body);
+  const update=JSON.stringify({revision,members:members.filter(row=>row.account!=='member')});
+  assert.equal((await write(admin,owner.session,'PUT',update)).status,200);
+  assert.equal((await write(other.save)).status,403);
+  const switched=await signIn(ticket,4,'member');
+  assert.equal((await bind(ticket,3,'owner')).status,403);
+  assert.equal((await get(admin,owner.session)).status,403);
+  assert.equal((await write(owner.save)).status,403);
+  assert.equal((await bind(ticket,5,'')).status,204);
+  assert.equal((await get(menu,switched.session)).status,403);
+  assert.equal((await write(handoff,{'X-PlanHub-Hima-Ticket':ticket},'DELETE')).status,204);
+  assert.equal((await bind(ticket,6,'owner')).status,403);
+  assert.equal((await get(menu)).status,401);
+  assert.equal(calls.length,2);
+});

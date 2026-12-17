@@ -1,6 +1,6 @@
 const endpoint = '/api/planhub/access';
 
-export function createAccessAdmin({ onSaved, onDenied }) {
+export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({}) }) {
   const get = name => document.getElementById('access-' + name);
   const dialog = get('admin'), editor = get('editor'), search = get('search');
   const list = get('members'), apps = get('apps'), all = get('all');
@@ -152,7 +152,8 @@ export function createAccessAdmin({ onSaved, onDenied }) {
       const response = await fetch(endpoint, {
         cache: 'no-store', redirect: 'error',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-        ...(saving && {method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)})
+        headers: {...sessionHeaders(), ...(saving && {'Content-Type':'application/json'})},
+        ...(saving && {method: 'PUT', body: JSON.stringify(payload)})
       });
       if (controller.signal.aborted) return;
       if ([401, 403].includes(response.status)) {

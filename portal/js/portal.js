@@ -43,6 +43,23 @@ const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
 let scoped = false, previousAccount, registryRequest, waitingForSession = false;
 const embedded = window.parent !== window;
+// This bootstrap is present only in a HIMA frame served by an opted-in preview.
+const hima = embedded && document.querySelector('meta[name="planhub-hima"]');
+let himaSequence = 0, himaSession = null;
+const sessionHeaders = () => hima ? {'X-PlanHub-Hima-Session':himaSession} : {};
+async function bindHima(employee, signal) {
+  const response = await fetch('./api/planhub/hima', {
+    method:'POST', cache:'no-store', credentials:'omit', redirect:'error', signal,
+    keepalive: !employee,
+    headers:{'X-PlanHub-Hima-Ticket':hima.content, 'X-PlanHub-Hima-Sequence':String(++himaSequence),
+      ...(employee && {'X-PlanHub-Hima-Account':employee})}
+  });
+  if (!response.ok) throw new Error('HIMA 会话已失效');
+  if (!employee) return;
+  const result = await response.json();
+  if (result.account !== employee || !/^[a-f0-9]{48}$/.test(result.session)) throw new Error('HIMA 账号不匹配');
+  if (!signal.aborted) himaSession = result.session;
+}
 
 const accountApps = new Set(['sop', 'vehicle-config']);
 function deliverFrameAccount(entry) {
@@ -58,10 +75,14 @@ window.addEventListener('planhub-account-change', () => {
   previousAccount = account;
   if (changed) {
     registryRequest?.controller.abort();
+    himaSession = null;
     waitingForSession = false;
     clearWorkspace();
     if (account) void refreshRegistry();
-    else $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+    else {
+      if (hima) void bindHima(null).catch(() => {});
+      $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+    }
     return;
   }
   appFrames.forEach(deliverFrameAccount);
@@ -98,7 +119,7 @@ function recheckAccess() {
   registryRequest?.controller.abort();
   void refreshRegistry();
 }
-const admin = createAccessAdmin({onSaved: recheckAccess, onDenied: recheckAccess});
+const admin = createAccessAdmin({onSaved: recheckAccess, onDenied: recheckAccess, sessionHeaders});
 manageAccess.addEventListener('click', () => {
   hideTooltip();
   if (!manageAccess.hidden) admin.open();
@@ -470,10 +491,13 @@ async function readRegistry(signal) {
   let transient = true;
   try {
     const account = window.planHubFrameAccount;
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+    if (hima && !himaSession) await bindHima(account.reportedAccount, timeout);
+    if (signal.aborted) return false;
     const response = await fetch('./config/apps.json', {
       // Only standalone navigation may initiate a Windows challenge.
-      headers: embedded ? {} : { 'X-PlanHub-Login': 'windows' },
-      cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60000)])
+      headers: embedded ? sessionHeaders() : { 'X-PlanHub-Login': 'windows' },
+      cache: 'no-store', redirect: 'error', signal: timeout
     });
     if (signal.aborted) return false;
     transient = response.status >= 500;
@@ -490,7 +514,14 @@ async function readRegistry(signal) {
     if (signal.aborted) return false;
     waitingForSession = false;
     const verified = response.headers.get('PlanHub-Account');
-    account.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
+    if (hima) {
+      if (!verified || verified !== account.reportedAccount || !next.platform.accessScope) throw new Error('HIMA 账号不匹配');
+      const paths = JSON.parse(response.headers.get('PlanHub-Hima-Paths'));
+      for (const app of next.apps) {
+        if (!/^[a-f0-9]{48}$/.test(paths?.[app.id])) throw new Error('内嵌应用入口无效');
+        app.url = '/hima-apps/' + paths[app.id] + app.url;
+      }
+    } else account.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
     if (verified && embedded && !account.current) {
       scoped = true;
       previousAccount = account.reportedAccount;
@@ -567,7 +598,21 @@ $('retry-app').addEventListener('click', () => { const app = config.apps.find(a 
 window.addEventListener('hashchange', async () => {
   if (config && (!scoped || await refreshRegistry())) navigate();
 });
-void refreshRegistry();
+if (hima) {
+  hima.remove();
+  const account = window.planHubFrameAccount;
+  account.configure(decodeURIComponent(hima.dataset.parent), null, true);
+  scoped = true;
+  previousAccount = account.reportedAccount;
+  if (!previousAccount) $('boot-state').replaceChildren(element('p', '', '等待 HIMA 账号'));
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) void fetch('./api/planhub/hima', {
+      method:'DELETE', keepalive:true, redirect:'error', credentials:'omit',
+      headers:{'X-PlanHub-Hima-Ticket':hima.content}
+    }).catch(() => {});
+  });
+}
+if (!hima || previousAccount) void refreshRegistry();
 
 async function resumeWorkspace() {
   if (document.hidden) {
