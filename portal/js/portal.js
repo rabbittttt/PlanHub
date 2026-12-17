@@ -41,7 +41,8 @@ const labels = { ready: '已接入', pending: '待接入', maintenance: '维护�
 let config, calendar, reconciliation, brief, current = 'home', sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
-let scoped = false, previousAccount, registryRequest;
+let scoped = false, previousAccount, registryRequest, waitingForSession = false;
+const embedded = window.parent !== window;
 
 const accountApps = new Set(['sop', 'vehicle-config']);
 function deliverFrameAccount(entry) {
@@ -57,6 +58,7 @@ window.addEventListener('planhub-account-change', () => {
   previousAccount = account;
   if (changed) {
     registryRequest?.controller.abort();
+    waitingForSession = false;
     clearWorkspace();
     if (account) void refreshRegistry();
     else $('boot-state').replaceChildren(element('p', '', '已退出登录'));
@@ -469,17 +471,27 @@ async function readRegistry(signal) {
   try {
     const account = window.planHubFrameAccount;
     const response = await fetch('./config/apps.json', {
-      headers: { 'X-PlanHub-Login': 'windows' },
+      // Only standalone navigation may initiate a Windows challenge.
+      headers: embedded ? {} : { 'X-PlanHub-Login': 'windows' },
       cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60000)])
     });
     if (signal.aborted) return false;
     transient = response.status >= 500;
+    if (embedded && response.status === 401 && response.headers.get('PlanHub-Session') === 'required') {
+      waitingForSession = true;
+      clearWorkspace();
+      const retry = element('button', 'primary-button', '重新加载');
+      retry.addEventListener('click', refreshRegistry);
+      $('boot-state').replaceChildren(element('h1', '', '工作台未收到服务端登录信息'), retry);
+      return false;
+    }
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
     if (signal.aborted) return false;
+    waitingForSession = false;
     const verified = response.headers.get('PlanHub-Account');
     account.configure(response.headers.get('PlanHub-Account-Parent-Origin'), verified);
-    if (verified && window.parent !== window && !account.current) {
+    if (verified && embedded && !account.current) {
       scoped = true;
       previousAccount = account.reportedAccount;
       clearWorkspace();
@@ -562,7 +574,7 @@ async function resumeWorkspace() {
     if (scoped) document.body.hidden = true;
     return;
   }
-  const ready = config && (!scoped || await refreshRegistry());
+  const ready = waitingForSession ? await refreshRegistry() : config && (!scoped || await refreshRegistry());
   if (document.hidden) return;
   document.body.hidden = false;
   if (ready && current === 'home') {

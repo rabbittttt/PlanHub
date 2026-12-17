@@ -261,7 +261,37 @@ test('Windows identity follows the browser through a pooled HTTP forwarder, neve
   assert.equal(expired.headers['www-authenticate'],undefined);
 });
 
-test('embedded Windows preview uses verified sessions for menus, permission changes and business writes',async t=>{
+test('HIMA gateway supplies the signed-in employee for every request without a Windows login or preview cookie',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  config.previewGatewayOrigin='https://workbench.internal';
+  config.accountParentOrigin='https://manager.internal';
+  config.accessAdmins=['owner'];
+  config.appAccess=[{accounts:['member'],apps:['sop']}];
+  const {port,calls}=await fixture(t,config,()=>assert.fail('Unexpected Windows authentication'));
+  const send=(user,url,method='GET',payload)=>request(port,{
+    url, method, body:payload&&JSON.stringify(payload),
+    headers:{Host:'workbench.internal','X-PlanHub-Key':config.proxySecret,'X-PlanHub-User':user,
+      'Sec-Fetch-Site':'same-origin',Origin:config.previewGatewayOrigin,'Content-Type':'application/json'}
+  });
+  const menu='/config/apps.json',admin='/api/planhub/access';
+  const owner=await send('owner',menu);
+  assert.equal(owner.status,200);
+  assert.equal(owner.headers['www-authenticate'],undefined);
+  assert.equal(owner.headers['set-cookie'],undefined);
+  assert.equal(owner.headers['planhub-account'],'owner');
+  assert.equal(owner.headers['planhub-account-parent-origin'],config.accountParentOrigin);
+  assert.equal(JSON.parse(owner.body).platform.canManageAccess,true);
+  const {revision,members}=JSON.parse((await send('owner',admin)).body);
+  assert.equal((await send('member',admin,'PUT',{revision,members})).status,403);
+  assert.equal((await send('member','/sop/save','POST',{value:1})).status,201);
+  assert.equal(calls[0].headers['x-sop-admin'],'0');
+  assert.equal((await send('owner',admin,'PUT',{revision,members:[]})).status,200);
+  assert.equal((await send('member','/sop/save','POST',{value:2})).status,403);
+  assert.equal(calls.length,1);
+});
+
+test('embedded Windows preview silently reuses a verified session for menus, permission changes and business writes',async t=>{
   const config=configuration();
   config.preview.mode='direct';
   config.previewGatewayOrigin='http://192.0.2.2:4173';
@@ -275,19 +305,24 @@ test('embedded Windows preview uses verified sessions for menus, permission chan
   const headers={Host:'192.0.2.2:4173','Sec-Fetch-Site':'same-origin','Sec-Fetch-Dest':'empty'};
   const get=(url,extra)=>request(port,{url,headers:{...headers,...extra}});
   const spoof={'X-PlanHub-Frame':'1','X-PlanHub-Display':'owner'};
-  assert.equal((await get(menu,spoof)).status,401);
+  const guest=await get(menu,spoof);
+  assert.equal(guest.status,401);
+  assert.equal(guest.headers['www-authenticate'],undefined);
   assert.equal((await get('/frame-view/'+'a'.repeat(40)+'/sop/',spoof)).status,401);
   const login={'X-PlanHub-Login':'windows'};
   assert.equal((await get(menu,login)).headers['www-authenticate'],'Negotiate');
   async function signIn(proof,actor,isAdmin,path){
-    const reply=await get(menu,{...login,Authorization:'Negotiate '+proof});
+    const standalone=await get(menu,{...login,Authorization:'Negotiate '+proof});
+    const session={Cookie:standalone.headers['set-cookie'][0].split(';')[0]};
+    const reply=await get(menu,session);
     assert.equal(reply.status,200);
+    assert.equal(reply.headers['www-authenticate'],undefined);
     assert.equal(reply.headers['planhub-account-parent-origin'],config.accountParentOrigin);
     assert.equal(reply.headers['planhub-account'],actor);
     const {platform,groups}=JSON.parse(reply.body);
     assert.equal(platform.canManageAccess,isAdmin);
     assert.deepEqual(groups[0].apps.map(app=>app.url),[path]);
-    return {Cookie:reply.headers['set-cookie'][0].split(';')[0]};
+    return session;
   }
   const owner=await signIn('bQ==','owner',true,'/vehicle-config/');
   const member=await signIn('ZQ==','member',false,'/sop/');

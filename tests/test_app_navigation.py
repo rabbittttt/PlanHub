@@ -127,7 +127,7 @@ class AppNavigationTests(unittest.TestCase):
     def frame(self):
         return self.page.locator('#app-frame').element_handle().content_frame()
 
-    def test_embedded_admin_uses_verified_login_and_saves_with_only_parent_account(self):
+    def test_embedded_admin_reuses_verified_account_and_saves_without_windows_login(self):
         self.verified = 'owner'
         self.config['platform'].update(accessScope='verified-owner', canManageAccess=True)
         self.config['groups'].clear()
@@ -161,7 +161,7 @@ class AppNavigationTests(unittest.TestCase):
 
         def send(account):
             page.evaluate('''([account, origin]) => document.querySelector("iframe").contentWindow.postMessage(
-                {account}, origin)''', [account, self.origin])
+                {account, roleCode: 0, roleName: '普通成员'}, origin)''', [account, self.origin])
 
         frame.get_by_text('等待匹配的门户账号').wait_for()
         manage = frame.get_by_role('button', name='权限管理')
@@ -188,9 +188,53 @@ class AppNavigationTests(unittest.TestCase):
         self.assertTrue(manage.is_hidden())
         self.assertTrue(requests)
         for headers in requests:
-            self.assertEqual(headers.get('x-planhub-login'), 'windows')
+            self.assertNotIn('x-planhub-login', headers)
             self.assertNotIn('x-planhub-display', headers)
             self.assertNotIn('x-planhub-frame', headers)
+
+    def test_embedded_session_expiry_and_retry_never_request_windows_login(self):
+        self.config['platform'].update(accessScope='owner', canManageAccess=True)
+        requests = []
+        verified = False
+
+        def registry(route):
+            requests.append(route.request.headers)
+            if verified:
+                return route.fulfill(json=self.config, headers={'PlanHub-Account': 'owner'})
+            route.fulfill(status=401, headers={'PlanHub-Session': 'required'})
+
+        page = self.page
+        page.set_default_timeout(6000)
+        page.goto(self.origin + '/alpha/')
+        page.route('**/config/apps.json', registry)
+        page.evaluate("""() => {
+            const frame = document.createElement('iframe');
+            frame.id = 'embedded';
+            frame.style.cssText = 'position:fixed;inset:0;border:0;width:100%;height:100%';
+            frame.src = '/#/home';
+            document.body.replaceChildren(frame);
+        }""")
+        frame = page.locator('#embedded').element_handle().content_frame()
+        retry = frame.get_by_role('button', name='重新加载')
+        retry.wait_for()
+        page.evaluate("""() => document.querySelector('iframe').contentWindow.postMessage(
+            {account:'owner', roleCode:'admin', roleName:'管理员'}, location.origin)""")
+        retry.click()
+        frame.get_by_text('工作台未收到服务端登录信息').wait_for()
+        self.assertTrue(frame.locator('#access-manage').is_hidden())
+        self.assertEqual(frame.locator('#app-nav a').count(), 0)
+        verified = True
+        frame.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        frame.locator('#access-manage').wait_for()
+        verified = False
+        frame.evaluate("location.hash = '#/app/alpha'")
+        retry.wait_for()
+        self.assertTrue(frame.locator('#access-manage').is_hidden())
+        self.assertEqual(frame.locator('#app-nav a').count(), 0)
+        self.assertGreaterEqual(len(requests), 4)
+        for headers in requests:
+            self.assertNotIn('x-planhub-login', headers)
+            self.assertNotIn('x-planhub-display', headers)
 
     def test_direct_employee_reaches_children_without_a_parent_message(self):
         self.verified = 'employee7'
@@ -201,7 +245,9 @@ class AppNavigationTests(unittest.TestCase):
         self.page.add_init_script("""window.addEventListener('message', e => {
             if (e.source === parent && e.origin === location.origin) window.employee = e.data.account;
         });""")
-        self.page.reload()
+        with self.page.expect_request('**/config/apps.json') as request:
+            self.page.reload()
+        self.assertEqual(request.value.headers.get('x-planhub-login'), 'windows')
         self.page.wait_for_selector('#access-manage')
         for name in ('sop', 'vehicle-config'):
             self.navigate(name)

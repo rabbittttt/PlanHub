@@ -84,7 +84,8 @@ export function windowsAuth(worker,origin,clock=Date.now){
     const cookies=cookieParts(request.headers.cookie);
     const sessionId=readCookie(cookies,sessionName);
     const session=sessions.get(sessionId);
-    // Both layouts explicitly negotiate via fetch, never by navigating a frame.
+    // Only standalone portal code requests negotiation. An embedded fetch
+    // has Sec-Fetch-Dest: empty, so the explicit login header matters.
     // This flag controls the browser prompt only. It never grants access.
     const login=request.method==='GET' && request.url==='/config/apps.json' &&
       request.headers['x-planhub-login']==='windows' &&
