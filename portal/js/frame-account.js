@@ -27,11 +27,12 @@ window.planHubFrameAccount = (() => {
     window.dispatchEvent(new Event('planhub-account-change'));
   }
   function accepts(origin) {
-    return origin === extraOrigin || (!delegated && origin === location.origin);
+    // In the opted-in preview the embedding window supplies the three fields.
+    // Other modes retain their configured or inferred origin routing.
+    return delegated || (/^https?:\/\//.test(origin) && (origin === extraOrigin || origin === location.origin));
   }
   window.addEventListener('message', event => {
     if (window.parent === window || event.source !== window.parent ||
-        !/^https?:\/\//.test(event.origin) ||
         (configured && !accepts(event.origin))) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'account')) return;
@@ -40,7 +41,7 @@ window.planHubFrameAccount = (() => {
   });
   return {
     configure(origin, verified, fromHima = false) {
-      if (fromHima && (!origin || window.parent === window)) throw new Error('HIMA 来源无效');
+      if (fromHima && window.parent === window) throw new Error('HIMA 仅用于内嵌页面');
       verifiedAccount = verified || null;
       // Direct navigation has no parent to send the employee to the child apps.
       if (window.parent === window && verifiedAccount) {
@@ -51,7 +52,7 @@ window.planHubFrameAccount = (() => {
       configured = true;
       delegated = fromHima;
       extraOrigin = origin;
-      if (!extraOrigin && window.parent !== window) {
+      if (!delegated && !extraOrigin && window.parent !== window) {
         const parentUrl = location.ancestorOrigins?.[0] || document.referrer;
         if (parentUrl) {
           try { extraOrigin = new URL(parentUrl).origin; } catch { /* No usable parent origin. */ }

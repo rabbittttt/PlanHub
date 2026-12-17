@@ -8,9 +8,6 @@ export function validateHimaPreview(config){
   if(config.himaPostMessage!==true)throw new Error('himaPostMessage must be a boolean.');
   if(config.preview?.mode!=='direct')return;
   if(!config.windowsPreviewDomain)throw new Error('HIMA embedding requires windowsPreviewDomain for direct access.');
-  const origin=config.accountParentOrigin;
-  if(typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)
-    throw new Error('Set accountParentOrigin to the exact HIMA Manager origin, without a path.');
 }
 
 const token=()=>randomBytes(24).toString('hex');
@@ -20,7 +17,7 @@ const prefix='/hima-apps/';
 // One frame per embedded document. HTTP intranet frames cannot rely on
 // third-party cookies. Keep portal credentials out of child paths, and issue
 // a different temporary path for each granted app. Normal ACLs still apply.
-export function createHimaPreview(parentOrigin,appIds,allows,clock=Date.now){
+export function createHimaPreview(appIds,allows,clock=Date.now){
   const frames=new Map(),sessions=new Map(),routes=new Map();
   function clear(frame){
     sessions.delete(frame.session);
@@ -33,16 +30,24 @@ export function createHimaPreview(parentOrigin,appIds,allows,clock=Date.now){
     frames.delete(key);
   }
   function open(req){
+    // An HTTPS parent embedding an HTTP workbench may send neither Referer
+    // nor Fetch Metadata. A shell ticket alone never selects an account.
+    // The portal distinguishes an embedded window from direct navigation.
     const dest=req.headers['sec-fetch-dest'];
     if(req.method!=='GET'||!/^\/(?:index\.html)?(?:\?|$)/.test(req.url)||
-       (dest && dest!=='iframe' && dest!=='frame')||req.headersDistinct.referer?.length!==1)return null;
-    try{if(new URL(req.headers.referer).origin!==parentOrigin)return null;}catch{return null;}
+       (dest!==undefined && dest!=='iframe' && dest!=='frame'))return null;
     const now=clock();
     for(const [key,frame] of frames)if(frame.until<=now)close(key,frame);
-    if(frames.size>=4096)return null;
+    if(frames.size>=4096){
+      // Direct visits without Fetch Metadata may leave unused tickets.
+      // Reclaim the oldest unused one without disturbing an active session.
+      const pending=Array.from(frames).find(([,frame])=>frame.sequence===0);
+      if(!pending)return null;
+      close(...pending);
+    }
     const ticket=token();
     frames.set(ticket,{until:now+ttl,sequence:0,paths:new Map()});
-    return {ticket,parentOrigin};
+    return {ticket};
   }
   function bind(req,res){
     const send=(status,data)=>{

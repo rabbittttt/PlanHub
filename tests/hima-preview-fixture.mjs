@@ -32,4 +32,9 @@ const gateway=await startLocalPreviewPortal(portal,config,{port:0,host:'127.0.0.
 config.previewGatewayOrigin='http://127.0.0.1:'+gateway.address().port;
 console.log(config.previewGatewayOrigin);
 process.stdin.resume();
-process.stdin.on('end',()=>{gateway.close();child.close();});
+process.stdin.on('end',()=>{
+  gateway.close();
+  gateway.closeAllConnections();
+  child.close();
+  child.closeAllConnections();
+});

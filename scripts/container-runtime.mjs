@@ -20,10 +20,13 @@ export async function readJson(file){
   try{return JSON.parse(contents.replace(/^\uFEFF/,''));}
   catch{throw new Error('Invalid JSON in '+file);}
 }
+function usesHimaMessages(config){
+  return config.preview?.mode==='direct'&&config.windowsPreviewDomain!==undefined&&config.himaPostMessage===true;
+}
 export function validateRuntime(config,{allowLegacyPreview=false,bindings}={}){
   const origin=new URL(config.publicOrigin);
   if(config.schemaVersion!==1||!['http:','https:'].includes(origin.protocol)||origin.origin!==config.publicOrigin||origin.hostname.endsWith('.invalid'))throw new Error('Set publicOrigin to the company gateway origin, without a path or trailing slash.');
-  if(config.accountParentOrigin!=null){
+  if(!usesHimaMessages(config)&&config.accountParentOrigin!=null){
     const parent=new URL(config.accountParentOrigin);
     if(!['https:','http:'].includes(parent.protocol)||parent.origin!==config.accountParentOrigin)throw new Error('accountParentOrigin must be an exact HTTP(S) origin.');
   }
@@ -128,14 +131,14 @@ export function createContainerPortal(payload,bindings,config,{root='/runtime',r
   const {applications,sopProxy}=containerRoutes(bindings,config,appAccess);
   const portal=createServer({
     root,portalRoot:payload,applications,sopProxy,runtime,appAccess,localPreview:!!config.preview,splitPreview:config.preview?.mode==='direct',
-    resolveActor:request=>trustedActor(request,config),accountParentOrigin:config.accountParentOrigin
+    resolveActor:request=>trustedActor(request,config),accountParentOrigin:usesHimaMessages(config)?null:config.accountParentOrigin
   });
   if(config.preview?.mode==='direct' && config.windowsPreviewDomain!==undefined){
     // This handler only has the static shell. No application mounts or controls.
     portal.serveShell=createRequestHandler({root,portalRoot:payload});
-    if(config.himaPostMessage===true){
+    if(usesHimaMessages(config)){
       const ids=Object.keys(bindings).filter(id=>id!=='planhub');
-      portal.hima=createHimaPreview(config.accountParentOrigin,ids,(actor,id)=>appAccess.allows(actor,id));
+      portal.hima=createHimaPreview(ids,(actor,id)=>appAccess.allows(actor,id));
     }
   }
   return portal;

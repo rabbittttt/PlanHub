@@ -350,7 +350,7 @@ test('embedded Windows preview silently reuses a verified session for menus, per
   assert.equal(calls.length,2);
 });
 
-test('HIMA handoff is opt-in, scoped to one parent and independent from standalone Windows login',async t=>{
+test('HIMA handoff is opt-in, independent of Referer and separate from standalone Windows login',async t=>{
   const config=configuration();
   config.preview.mode='direct';
   config.previewGatewayOrigin='http://192.0.2.2:4173';
@@ -366,7 +366,8 @@ test('HIMA handoff is opt-in, scoped to one parent and independent from standalo
   await writeFile(path.join(original.directory,'index.html'),shell);
   assert.equal((await request(original.port,{headers:parent})).body,shell);
   const enabled={...config,himaPostMessage:true};
-  assert.throws(()=>validatePreviewConfig({...enabled,accountParentOrigin:null}),/accountParentOrigin/);
+  assert.doesNotThrow(()=>validatePreviewConfig({...enabled,accountParentOrigin:null}));
+  assert.doesNotThrow(()=>validateRuntime({...enabled,accountParentOrigin:'https://manager.example/home'}));
   assert.throws(()=>validatePreviewConfig({...enabled,windowsPreviewDomain:undefined}),/windowsPreviewDomain/);
   assert.throws(()=>validatePreviewConfig({...enabled,himaPostMessage:'true'}),/boolean/);
   const {port,directory,calls}=await fixture(t,enabled,windowsAuth(verifier,config.previewGatewayOrigin));
@@ -375,7 +376,7 @@ test('HIMA handoff is opt-in, scoped to one parent and independent from standalo
   const get=(url,extra)=>request(port,{url,headers:{...headers,...extra}});
   const write=(url,extra,method='POST',body)=>request(port,{url,method,body,
     headers:{...headers,Origin:config.previewGatewayOrigin,'Content-Type':'application/json',...extra}});
-  for(const source of [{},{...parent,Referer:'http://other.example/'},{...parent,'Sec-Fetch-Dest':'document'}])
+  for(const source of [{'Sec-Fetch-Dest':'document'},{...parent,'Sec-Fetch-Dest':'document'}])
     assert.equal((await get('/',source)).body,shell);
   const login=await get(menu,{'X-PlanHub-Login':'windows'});
   assert.equal(login.status,401);
@@ -386,8 +387,10 @@ test('HIMA handoff is opt-in, scoped to one parent and independent from standalo
     assert.equal(embedded.headers['set-cookie'],undefined);
     return embedded.body.match(/name="planhub-hima" content="([a-f0-9]{48})"/)[1];
   };
-  // A plain HTTP intranet address may have no Fetch Metadata headers.
-  const ticket=await open(),second=await open({Referer:config.accountParentOrigin+'/'});
+  // An HTTP intranet iframe can lack both Referer and Fetch Metadata.
+  const ticket=await open({}),second=await open({'Sec-Fetch-Dest':'iframe','Sec-Fetch-User':'?1'});
+  assert.notEqual(await open(),ticket);
+  assert.equal((await get(menu)).status,401);
   assert.notEqual(ticket,second);
   const bind=(key,seq,account,extra)=>write(handoff,{'X-PlanHub-Hima-Ticket':key,'X-PlanHub-Hima-Sequence':seq,
     'X-PlanHub-Hima-Account':account,...extra});

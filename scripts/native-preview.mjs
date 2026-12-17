@@ -675,7 +675,7 @@ export async function switchNativePreview(packageRoot,runtimeRoot,user,launchOpt
   if(switchedAt)console.log('从请求停止旧服务到确认新版本就绪共 '+receipt.switchSeconds+' 秒。');
   console.log('本次试运行版本回执：'+receiptFile);
   if(config.windowsPreviewDomain)console.log('Windows 域认证已启用，现有转发目标：'+config.publicOrigin+'，工作台网址：'+plan.gatewayOrigin+'/');
-  if(config.preview.mode==='direct'&&config.himaPostMessage===true)console.log('已启用 HIMA 内嵌工号，直接信任来自 '+config.accountParentOrigin+' 的前端工号。仅限受信内网使用。');
+  if(config.preview.mode==='direct'&&config.himaPostMessage===true)console.log('已启用 HIMA 内嵌工号，直接使用父页面传来的工号。仅限受信内网使用。');
   return {reused,port:plan.port,instanceId:current.instanceId};
 }
 

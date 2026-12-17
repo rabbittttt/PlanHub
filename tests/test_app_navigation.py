@@ -130,11 +130,24 @@ class AppNavigationTests(unittest.TestCase):
         return self.page.locator('#app-frame').element_handle().content_frame()
 
     def test_hima_message_only_can_save_and_switch_without_windows_or_cookies(self):
+        self.exercise_hima_frame(no_referrer=False)
+
+    def test_hima_https_parent_without_referrer_can_save_and_switch(self):
+        self.exercise_hima_frame(no_referrer=True)
+
+    def exercise_hima_frame(self, no_referrer):
         page = self.page
         page.set_default_timeout(8000)
         parent = self.origin.replace('127.0.0.1', 'localhost')
+        command = ['node', str(ROOT / 'tests/hima-preview-fixture.mjs')]
+        if no_referrer:
+            # Local synthetic HTTPS page. Only this disposable browser context
+            # may connect from the intercepted test origin to the loopback server.
+            parent = 'https://localhost'
+            page.context.grant_permissions(['local-network-access'], origin=parent)
+            page.route(parent + '/**', lambda r: r.fulfill(content_type='text/html', body='<!doctype html><body></body>'))
         with tempfile.TemporaryDirectory() as root, subprocess.Popen(
-            ['node', str(ROOT / 'tests/hima-preview-fixture.mjs'), root, parent],
+            command + [root] + ([] if no_referrer else [parent]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         ) as server:
             origin = server.stdout.readline().strip()
@@ -142,12 +155,13 @@ class AppNavigationTests(unittest.TestCase):
             page.goto(parent + '/alpha/')
             logins = []
             page.on('request', lambda req: logins.append(req.url) if 'x-planhub-login' in req.headers else None)
-            page.evaluate("""origin => {
+            page.evaluate("""([origin, noReferrer]) => {
                 const frame = document.createElement('iframe');
                 frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
+                if (noReferrer) frame.referrerPolicy = 'no-referrer';
                 frame.src = origin + '/#/home';
                 document.body.replaceChildren(frame);
-            }""", origin)
+            }""", [origin, no_referrer])
             frame = page.locator('iframe').element_handle().content_frame()
 
             def send(account, role):
@@ -156,6 +170,8 @@ class AppNavigationTests(unittest.TestCase):
                               [account, role, origin])
 
             frame.get_by_text('等待 HIMA 账号').wait_for()
+            if no_referrer:
+                self.assertEqual(frame.evaluate('document.referrer'), '')
             send(r'TEST\OWNER', 0)
             manage = frame.locator('#access-manage')
             manage.click()
@@ -293,6 +309,21 @@ class AppNavigationTests(unittest.TestCase):
         for headers in requests:
             self.assertNotIn('x-planhub-login', headers)
             self.assertNotIn('x-planhub-display', headers)
+
+    def test_direct_window_still_uses_windows_when_fetch_metadata_is_missing(self):
+        # The HTTP gateway cannot classify a navigation without Fetch Metadata.
+        # Even if it sent the bootstrap slot, a top-level page must ignore it.
+        requests = []
+        page = self.page
+        shell = (ROOT / 'portal/index.html').read_text(encoding='utf-8')
+        shell = shell.replace('<!--planhub-hima-->', '<meta name="planhub-hima" content="unused">')
+        page.route(self.origin + '/index.html', lambda route: route.fulfill(content_type='text/html', body=shell))
+        page.on('request', lambda req: requests.append(req) if
+                urlsplit(req.url).path in ['/config/apps.json', '/api/planhub/hima'] else None)
+        page.goto(self.origin + '/index.html')
+        page.wait_for_selector('#app-nav a')
+        self.assertEqual([urlsplit(req.url).path for req in requests], ['/config/apps.json'])
+        self.assertEqual(requests[0].headers.get('x-planhub-login'), 'windows')
 
     def test_direct_employee_reaches_children_without_a_parent_message(self):
         self.verified = 'employee7'

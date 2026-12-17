@@ -46,13 +46,12 @@ test('a nested portal retains the immediate parent account until SOP loads or re
   assert.equal(app.read().account, '');
 });
 
-test('HIMA accepts all three fields from the configured parent only and clears invalid accounts', () => {
-  const app = portal(true);
+test('HIMA receives the three fields from the embedding window without a configured origin or referrer', () => {
+  const app = portal(true, '');
   const message = {account:'DEPT\\OWNER', roleCode:0, roleName:'成员'};
   app.message(message);
-  app.configure('https://outer.example', null, true);
+  app.configure(null, null, true);
   assert.deepEqual(app.read(), {account:'owner', roleCode:'0', roleName:'成员'});
-  app.message({...message,account:'intruder'}, undefined, 'https://workbench.example');
   app.message({...message,account:'intruder'}, {});
   assert.equal(app.read().account, 'owner');
   app.message({...message,account:'Bob@example.test'});

@@ -43,8 +43,11 @@ const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
 let scoped = false, previousAccount, registryRequest, waitingForSession = false;
 const embedded = window.parent !== window;
-// This bootstrap is present only in a HIMA frame served by an opted-in preview.
-const hima = embedded && document.querySelector('meta[name="planhub-hima"]');
+// An HTTP navigation may have no Fetch Metadata. Never select HIMA in a
+// top-level window, even if the gateway could not distinguish the navigation.
+const bootstrap = document.querySelector('meta[name="planhub-hima"]');
+bootstrap?.remove();
+const hima = embedded && bootstrap;
 let himaSequence = 0, himaSession = null;
 const sessionHeaders = () => hima ? {'X-PlanHub-Hima-Session':himaSession} : {};
 async function bindHima(employee, signal) {
@@ -599,9 +602,8 @@ window.addEventListener('hashchange', async () => {
   if (config && (!scoped || await refreshRegistry())) navigate();
 });
 if (hima) {
-  hima.remove();
   const account = window.planHubFrameAccount;
-  account.configure(decodeURIComponent(hima.dataset.parent), null, true);
+  account.configure(null, null, true);
   scoped = true;
   previousAccount = account.reportedAccount;
   if (!previousAccount) $('boot-state').replaceChildren(element('p', '', '等待 HIMA 账号'));
