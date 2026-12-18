@@ -327,10 +327,10 @@ test('one shared root reaches every service without local patches and survives w
   async function check(root,relative,dataRoot){
     const apps=await loadAppIntegrations(root,{env:{}});
     assert.deepEqual(apps.orderiq.healthExpected,contracts.orderiq.healthExpected);
-    assert.equal(apps.orderiq.start.cwd,path.resolve(root,'../订单分析/generate_html'));
+    assert.equal(apps.orderiq.start.cwd,path.resolve(root,'../订单分析'));
     assert.ok(apps.orderiq.start.args.includes('server.py'));
     assert.equal(path.resolve(root,orderBuild.sourceRoot),path.resolve(root,'../订单分析'));
-    assert.ok(orderBuild.build.args.includes('generate_html/package_release.py'));
+    assert.ok(orderBuild.build.args.includes('package_release.py'));
     for(const app of Object.values(apps))if(app.start)assert.equal(app.start.env.SHARED_DATA_ROOT,path.resolve(root,relative));
     for(const id of ['leads','boutique']){
       assert.equal(apps[id].start.env.PLANHUB_APP_DATA_DIR,path.resolve(root,dataRoot,'database',id));

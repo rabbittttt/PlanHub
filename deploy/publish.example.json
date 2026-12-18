@@ -45,7 +45,7 @@
         "command": "../.venv/Scripts/python.exe",
         "args": [
           "-B",
-          "generate_html/package_release.py",
+          "package_release.py",
           "--output",
           "{output}"
         ]
