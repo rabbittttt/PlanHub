@@ -55,7 +55,7 @@
 | quicklook | `../数据速查` | `/quicklook/` |
 | vehicle-config | `../配置管理` | `/vehicle-config/` |
 
-订单分析仓库直接放在 `../订单分析/`。开发服务和打包程序都从仓库根目录运行，入口分别为 `server.py` 和 `package_release.py`。旧电脑若在 `config.local/apps.json` 或 `config.local/publish.json` 覆盖了 `orderiq` 路径，同步核对 `start.cwd`、`sourceRoot` 和 `build.args`。
+订单分析仓库直接放在 `../订单分析/`。开发服务和打包程序都从仓库根目录运行，入口分别为 `server.py` 和 `package_release.py`。打包时会自动适配旧版默认路径，保留本机的 Python 路径和其他设置。自定义构建路径请核对 `config.local/publish.json` 中 `applications.orderiq` 的 `sourceRoot`、`build.cwd` 和 `build.args`。本地调试若单独配置了 `config.local/apps.json`，请另行核对 `orderiq` 的 `start.cwd`。
 
 开发版从声量线索和精品附件原项目启动 Python；发布版由 `发布应用.bat` 调用两个原项目的构建脚本，随包启动各自的服务。两种模式都通过 `/healthz` 检查就绪状态。声量线索响应文本含 `ok`，精品附件响应 JSON 含 `{"ok":true,"app":"boutique"}`。
 

@@ -46,6 +46,34 @@ function Resolve-AppProfile([string]$Id) {
     if($copiedStatic -and (Get-PublishValue $template 'kind') -in @('release','payload')){return $template}
     return $localProfile
 }
+function Resolve-OrderiqBuildProfile($Profile,$Template) {
+    # Only adapt the two previously shipped layouts. Keep private builders and paths intact.
+    $builder=Get-PublishValue $Profile 'build'
+    $source=Get-PublishValue $Profile 'sourceRoot'
+    if(-not $Template -or -not $builder -or -not $source){return $Profile}
+    $params=@(Get-PublishValue $builder 'args')
+    if($params.Count -ne 4 -or $params[0] -cne '-B' -or $params[2] -cne '--output' -or $params[3] -cne '{output}'){return $Profile}
+    $scriptPath=([string]$params[1]).Replace('\','/')
+    if($scriptPath -notin @('generate_html/package_release.py','package_release.py')){return $Profile}
+    $project=Resolve-PublishPath $Template.sourceRoot $root
+    $knownRoots=@($project,(Join-Path $project 'scripts'))
+    $sourcePath=Resolve-PublishPath $source $root
+    $cwd=Resolve-PublishPath (Get-PublishValue $builder 'cwd' $source) $root
+    if($sourcePath -notin $knownRoots -or $cwd -notin $knownRoots){return $Profile}
+    if(-not (Test-Path -LiteralPath (Join-Path $project 'package_release.py') -PathType Leaf) -or
+       -not (Test-Path -LiteralPath (Join-Path $project 'server.py') -PathType Leaf)){
+        if($scriptPath -eq 'generate_html/package_release.py' -and (Test-Path -LiteralPath (Join-Path $cwd $scriptPath) -PathType Leaf)){return $Profile}
+        throw "订单分析源码不完整。请确认 $project 下直接包含 package_release.py 和 server.py，并核对 config.local/publish.json 的 applications.orderiq。"
+    }
+    if($sourcePath -eq $project -and $cwd -eq $project -and $scriptPath -eq 'package_release.py'){return $Profile}
+    $effective=$Profile.PSObject.Copy()
+    $effective.build=$builder.PSObject.Copy()
+    $effective.sourceRoot=$Template.sourceRoot
+    if($builder.PSObject.Properties['cwd']){$effective.build.cwd=$Template.sourceRoot}
+    $effective.build.args=$Template.build.args
+    Write-Host "订单分析检测到旧版默认路径，本次从 $project 运行 package_release.py，未修改本机配置。"
+    return $effective
+}
 if($ShowProfiles){
     foreach($app in $apps){
         $effective=Resolve-AppProfile $app.id
@@ -329,6 +357,9 @@ function Publish-AppVersion {
         if($LASTEXITCODE -ne 0){throw 'Static application collection failed.'}
         $prepared=Join-Path $root ("apps/"+$AppId)
     } else {
+        if($AppId -eq 'orderiq' -and $kind -eq 'payload'){
+            $profile=Resolve-OrderiqBuildProfile $profile (Get-PublishValue $defaults.applications $AppId)
+        }
         $builder=Get-PublishValue $profile 'build'
         if(-not $builder){throw 'Provide a prepared releasePath or configure the original project build command.'}
         $command=Resolve-PublishPath ([string]$builder.command) $root

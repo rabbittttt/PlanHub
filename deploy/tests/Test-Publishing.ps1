@@ -46,6 +46,46 @@ try {
         Check ($validated.Manifest.appId -eq 'leads') 'Configured leads release was blocked by a retired confirmation flag'
         Check ((Get-FileHash -LiteralPath $validated.Files['index.html']).Hash -eq (Get-FileHash -LiteralPath (Join-Path $preparedPage 'index.html')).Hash) 'Configured child page was modified'
     }
+    # Local copies of both previous orderiq profiles must work after the project moved.
+    $registryPath=Join-Path $fixture 'portal/config/apps.json'
+    $originalRegistry=Get-Content -LiteralPath $registryPath -Raw -Encoding UTF8
+    Put $registryPath '{"groups":[{"apps":[{"id":"orderiq","enabled":true,"name":"Order"}]}]}'
+    $orderRoot=Join-Path $scratch '订单分析'
+    Put (Join-Path $orderRoot 'server.py') 'fixture'
+    Put (Join-Path $scratch 'builder.ps1') @'
+if($args.Count -ne 4 -or $args[0] -cne '-B' -or $args[2] -cne '--output'){throw 'Unexpected build arguments'}
+if(-not (Test-Path -LiteralPath $args[1] -PathType Leaf)){throw 'Unexpected build script'}
+[void][IO.Directory]::CreateDirectory($args[3])
+Copy-Item -LiteralPath $args[1] -Destination (Join-Path $args[3] 'server.py')
+'@
+    $order=(Get-Content -LiteralPath (Join-Path $fixture 'deploy/publish.example.json') -Raw -Encoding UTF8|ConvertFrom-Json).applications.orderiq
+    $order.build.command='../builder.ps1'
+    $order|Add-Member -NotePropertyName sourceRevision -NotePropertyValue 'local-rev'
+    $order.sourceRoot='../订单分析/scripts'
+    $order.build.args[1]='generate_html/package_release.py'
+    Write-AppReleaseJson $config @{applications=@{orderiq=$order}}
+    $missing=$null
+    try {& $publish -AppId orderiq -Version missing -ConfigPath $config -NonInteractive -BuildOnly} catch {$missing=$_.Exception.Message}
+    Check ($missing -match '订单分析' -and $missing -match 'package_release.py') 'Missing order sources need an actionable path'
+    Put (Join-Path $orderRoot 'package_release.py') 'current'
+    foreach($version in @('scripts-root','project-root','explicit-cwd','custom-build')){
+        if($version -eq 'project-root'){$order.sourceRoot='../订单分析'}
+        if($version -eq 'explicit-cwd'){$order.build|Add-Member -NotePropertyName cwd -NotePropertyValue '../订单分析/scripts'}
+        if($version -eq 'custom-build'){
+            $order.build.cwd='../订单分析'
+            $order.build.args[1]='custom/package_release.py'
+            Put (Join-Path $orderRoot $order.build.args[1]) 'custom'
+        }
+        Write-AppReleaseJson $config @{applications=@{orderiq=$order}}
+        $before=(Get-FileHash -LiteralPath $config).Hash
+        $result=& $publish -AppId orderiq -Version $version -ConfigPath $config -NonInteractive -BuildOnly
+        $release=Assert-AppRelease $result.releasePath
+        $expected=if($version -eq 'custom-build'){'custom'}else{'current'}
+        Check ((Get-Content -LiteralPath $release.Files['server.py'] -Raw) -ceq $expected) 'Wrong orderiq build script'
+        Check ($release.Manifest.sourceRevision -ceq 'local-rev') 'Orderiq local overrides were discarded'
+        Check ((Get-FileHash -LiteralPath $config).Hash -eq $before) 'Orderiq compatibility must not rewrite local settings'
+    }
+    Put $registryPath $originalRegistry
     # A refresh of the tracked template also applies to existing local config files.
     $preparedService=Join-Path $scratch 'service-source'
     Put (Join-Path $preparedService 'server.py') 'print("fixture")'

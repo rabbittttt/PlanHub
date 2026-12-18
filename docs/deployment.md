@@ -8,6 +8,8 @@
 
 1. 在 A 打开能看到 `发布应用.bat` 的门户源码目录。更新门户和所有已启用的子应用，确认 A 上的 Windows 64 位 Node.js、Python 构建环境和各应用依赖可用。声量线索和精品附件已配置为动态发布。放在同级的两个原项目应各自包含 `scripts/build_release.py`，由发布工具传入版本号和输出目录。
 
+   确认 `../订单分析/` 下能直接看到 `server.py` 和 `package_release.py`。如果本机配置沿用了旧版默认路径 `scripts/generate_html/` 或 `generate_html/`，发布工具会自动从新位置打包。无需新建旧目录或修改本机配置。
+
 2. 双击门户源码目录里的 **`发布应用.bat`**。打包默认读取 `deploy/publish.example.json`，只在 `config.local/publish.json` 中保存需要覆盖的应用配置。如果路径正确，留在编号菜单，继续第二步。
 3. 仅当路径有差异时，关闭菜单。其他静态应用可在 `config.local/apps.json` 的对应条目中指定 `root`、`entry` 和 `publicPaths`。动态应用的源码目录、构建程序和随包交付的 Python 在 `config.local/publish.json` 中设置。保存后重新双击 `发布应用.bat`。
 
