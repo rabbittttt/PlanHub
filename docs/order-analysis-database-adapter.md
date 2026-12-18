@@ -8,7 +8,7 @@
 
 真库只在跑真实数据的电脑上生成，**不要等它传过来，本机造一份假数据的**：
 
-1. 订单分析仓库里有一个独立脚本 `订单分析/scripts/tools/build_order_preprocess_fake_db.py`
+1. 数据侧电脑的订单分析仓库里有一个独立脚本 `订单分析/scripts/tools/build_order_preprocess_fake_db.py`
    （只依赖 openpyxl，不 import 订单分析的其它代码，可以直接拷到任何地方运行）：
    ```
    pip install "openpyxl>=3.1,<4"
@@ -213,7 +213,7 @@ rows = pd.read_sql_query(
 
 | 目录 | 现在怎么读 | 要改什么 |
 |---|---|---|
-| `../订单分析/scripts/generate_html`（orderiq） | `WorkbookStore.load()` 从共享订单汇总目录读全部 xlsx | **订单分析仓库已经自己适配好了**：那边只在环境变量 `ORDER_ANALYSIS_OUTPUT_FORMAT=database` 时读库，默认仍是 Excel。网页侧不需要另做接线；发布包要包含订单分析那边的改动 |
+| `../订单分析/generate_html`（orderiq） | `WorkbookStore.load()` 从共享订单汇总目录读全部 xlsx | **订单分析仓库已经自己适配好了**：那边只在环境变量 `ORDER_ANALYSIS_OUTPUT_FORMAT=database` 时读库，默认仍是 Excel。网页侧不需要另做接线；发布包要包含订单分析那边的改动 |
 | `../销量预测` | `scripts/generate_html/core/data_paths.py` 的 `orders_input_directory()`，刷新工具扫描订单汇总 | 只用了订单输入目录、发布自己的派生销量汇总；**没有直接读上面 8 个结果文件**。要确认的是“订单输入目录里不再有那 8 个 xlsx”后它能否正常工作（扫描时不因文件消失报错）；销量数据汇总仍读 Excel。是否切由你们决定 |
 | `../配置管理` | `order_analysis_source.py`：`openpyxl.load_workbook` 读《首销期订单节奏》《小订选配比例分析》《小订退订分析》《大定/锁单选配比例分析》 | **要改**：按第 3～4 节从 `cell` 读 worksheet，逻辑（按 `by天`/`_日度退订` 等 sheet 名匹配、日期换算、指标/统计类型行）保持不变。sheet 名、行列坐标完全一致，主要替换“读工作簿”这一层。`product_profiles.py` 的 `LOCK_WORKBOOK` 常量也只是文件名，读取入口改掉即可 |
 | `../数据速查` | README 提到“订单汇总”是共享根子目录，代码里没有直接读结果文件 | 目前**不需要改**；后续若接入再按本文做 |

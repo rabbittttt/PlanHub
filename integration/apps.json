@@ -6,7 +6,7 @@
       "target": "http://127.0.0.1:{port}",
       "rootRoutes": [],
       "start": {
-        "cwd": "../订单分析/scripts/generate_html",
+        "cwd": "../订单分析/generate_html",
         "command": "../.venv/Scripts/python.exe",
         "args": [
           "-B",

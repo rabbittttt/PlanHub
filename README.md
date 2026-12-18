@@ -48,12 +48,14 @@
 | 应用 ID | 默认源码位置 | 公共前缀 |
 |---|---|---|
 | sop | `../SOP维护` | `/sop/` |
-| orderiq | `../订单分析/scripts` | `/orderiq/` |
+| orderiq | `../订单分析` | `/orderiq/` |
 | forecast | `../销量预测` | `/forecast/` |
 | leads | `../声量线索/serve_leads_dashboard.py` | `/leads/` |
 | boutique | `../精品附件/serve_boutique_dashboard.py` | `/boutique/` |
 | quicklook | `../数据速查` | `/quicklook/` |
 | vehicle-config | `../配置管理` | `/vehicle-config/` |
+
+订单分析仓库直接放在 `../订单分析/`。开发服务从 `../订单分析/generate_html` 启动，打包从仓库根目录运行 `generate_html/package_release.py`。旧电脑若在 `config.local/apps.json` 或 `config.local/publish.json` 覆盖了 `orderiq` 路径，同步核对 `start.cwd` 和 `sourceRoot`。
 
 开发版从声量线索和精品附件原项目启动 Python；发布版由 `发布应用.bat` 调用两个原项目的构建脚本，随包启动各自的服务。两种模式都通过 `/healthz` 检查就绪状态。声量线索响应文本含 `ok`，精品附件响应 JSON 含 `{"ok":true,"app":"boutique"}`。
 

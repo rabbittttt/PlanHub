@@ -36,7 +36,7 @@
     },
     "orderiq": {
       "kind": "payload",
-      "sourceRoot": "../订单分析/scripts",
+      "sourceRoot": "../订单分析",
       "type": "service",
       "entryPoint": "server.py",
       "dataMode": "external",
