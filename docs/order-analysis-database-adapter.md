@@ -20,7 +20,7 @@
    带品牌前缀、带 `.xlsx` 后缀）；没有的成绩表可以不放。生成的库结构、百分比规则、区块切分与真库逐格一致
    （该脚本已用真库比对验证过），保存时间写成本次生成时间。
 2. 网页按本文第 2～4 节只读这个文件（文件约 0.5 GB，查询请按 `run_id + sheet_key` 走主键，不要整表扫）。本机开发约定：环境变量 `ORDER_ANALYSIS_DB` 指向
-   `staging/order-preprocess.sqlite3`（相对门户根目录，`staging/` 已被 gitignore）。
+   生成的库（例如相对门户根目录的 `staging/order-preprocess.sqlite3`，`staging/` 已在 gitignore 里）。
    正式环境里这个文件的位置由部署决定，不要写死路径；先读环境变量，再按“门户根目录同级的
    `工作台数据/database/order-preprocess/order-preprocess.sqlite3`”兜底。
 3. 假数据 Excel 更新后重新跑一遍脚本即可；网页代码不用改，只重启服务。
