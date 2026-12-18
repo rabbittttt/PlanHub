@@ -239,9 +239,9 @@ function developmentAccess(root,dataRoot,applications,sopEnabled) {
   if(!existsSync(path.join(payload,'config','apps.json')))return {};
   const actor='local-debug';
   const bindings=sopEnabled?{...applications,sop:{}}:applications;
-  const apps=Object.keys(bindings);
+  const apps=['home',...Object.keys(bindings)];
   const appAccess=createAccessManager({
-    accessAdmins:[actor],appAccess:apps.length?[{accounts:[actor],apps}]:[],
+    accessAdmins:[actor],appAccess:[{accounts:[actor],apps}],
     proxySecret:crypto.randomBytes(32)
   },bindings,payload,path.join(dataRoot,'database'),{development:true});
   const vehicle=applications['vehicle-config'];

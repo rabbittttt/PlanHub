@@ -89,7 +89,7 @@ test('management is separate from app grants and never trusts a client-supplied 
   const state=await read();
   assert.ok(state.revision);
   assert.deepEqual(state.admins.map(a=>a.toLowerCase()),[owner.toLowerCase()]);
-  assert.deepEqual(new Map(state.apps.map(app=>[app.id,app.name])),new Map(apps.map(app=>[app.id,app.name])));
+  assert.deepEqual(state.apps,[{id:'home',name:'工作台首页'},...apps]);
   assert.equal(state.members.length,2);
   assert.deepEqual(state.members.find(m=>m.account.toLowerCase()===member.toLowerCase()).apps.slice().sort(),['reports','sop']);
   const regular=await read(member,menu);
@@ -104,6 +104,25 @@ test('management is separate from app grants and never trusts a client-supplied 
     }
   }
   assert.equal((await read()).revision,state.revision);
+});
+
+test('home can be granted alone, persists after restart and never grants access to business data',async t=>{
+  const {read,request,restart}=await fixture(t);
+  const initial=await read();
+  assert.equal((await read(owner,menu)).platform.canAccessHome,false);
+  assert.equal((await read(member,menu)).platform.canAccessHome,false);
+  const members=[row(member,'home')];
+  assert.equal((await request(owner,endpoint,{revision:initial.revision,members})).status,200);
+  await restart();
+  const saved=await read();
+  assert.deepEqual(saved.members,members);
+  const home=await read(member,menu);
+  assert.equal(home.platform.canAccessHome,true);
+  assert.equal(home.platform.defaultApp,'home');
+  assert.deepEqual(home.groups,[]);
+  assert.equal((await request(member,'/sop/api/reconcile')).status,403);
+  assert.equal((await request(owner,endpoint,{revision:saved.revision,members:[]})).status,200);
+  assert.equal((await read(member,menu)).platform.canAccessHome,false);
 });
 
 test('declaring administrators on an old installation starts with an empty, editable list',async t=>{
@@ -265,7 +284,7 @@ test('retiring a published app keeps other grants but bars new grants for the re
   assert.equal((await request(owner,endpoint,{revision,members})).status,200);
   await retire('reports');
   const current=await read();
-  assert.deepEqual(current.apps.map(app=>app.id),['sop']);
+  assert.deepEqual(current.apps.map(app=>app.id),['home','sop']);
   assert.deepEqual(current.members,[row(owner,'sop')]);
   assert.deepEqual((await read(owner,menu)).groups.flatMap(group=>group.apps.map(app=>app.id)),['sop']);
   assert.deepEqual((await read(other,menu)).groups,[]);

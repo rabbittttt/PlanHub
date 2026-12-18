@@ -1,4 +1,4 @@
-import { validateConfig, routeFromHash, orderedApps } from './config.js';
+import { validateConfig, routeFromHash, orderedApps } from './config.js?v=home-access';
 import { createReconciliationPanel } from './reconciliation.js';
 import { createAccessAdmin } from './access-admin.js';
 import { createOrderBrief } from './order-brief.js';
@@ -38,7 +38,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   $('main').focus();
 });
 const labels = { ready: '已接入', pending: '待接入', maintenance: '维护中' };
-let config, calendar, reconciliation, brief, current = 'home', sequence = 0, controller, timer, activeFrame;
+let config, calendar, reconciliation, brief, current = null, sequence = 0, controller, timer, activeFrame;
 const appFrames = new Map();
 const initialHome = $('home-view').cloneNode(true);
 let scoped = false, previousAccount, registryRequest, waitingForSession = false;
@@ -103,6 +103,7 @@ function element(tag, className, text) {
 }
 const shell = document.querySelector('.shell');
 const sidebar = document.querySelector('.sidebar');
+const brand = sidebar.querySelector('.brand');
 const navToggle = $('nav-toggle');
 const navBackdrop = $('nav-backdrop');
 const navTooltip = $('nav-tooltip');
@@ -157,11 +158,15 @@ function persistSidebar(open) {
   }
 }
 
+function firstSidebarControl() {
+  return sidebar.querySelector('a[href]:not([hidden]),button:not([hidden])');
+}
+
 function syncDrawer() {
   const modal = mobileMedia.matches && shell.classList.contains('nav-open');
   $('main').inert = modal;
   document.querySelector('.skip-link').inert = modal;
-  if (modal) (primaryNav.querySelector('[aria-current="page"]') || $('home-link')).focus();
+  if (modal) (primaryNav.querySelector('[aria-current="page"]:not([hidden])') || firstSidebarControl()).focus();
 }
 mobileMedia.addEventListener('change', syncDrawer);
 
@@ -222,7 +227,7 @@ primaryNav.addEventListener('scroll', hideTooltip);
 document.addEventListener('keydown', event => {
   if (!mobileMedia.matches || !shell.classList.contains('nav-open')) return;
   if (event.key === 'Tab') {
-    const first = sidebar.querySelector('.brand');
+    const first = firstSidebarControl();
     const boundary = event.shiftKey ? first : navToggle;
     if (document.activeElement === boundary) {
       event.preventDefault();
@@ -235,6 +240,12 @@ document.addEventListener('keydown', event => {
     navToggle.focus();
   }
 });
+
+function setHomeAccess(allowed) {
+  $('home-link').hidden = !allowed;
+  if (allowed) brand.href = '#/home';
+  else brand.removeAttribute('href');
+}
 
 function renderNavigation() {
   $('app-nav').replaceChildren();
@@ -254,6 +265,22 @@ function renderNavigation() {
     $('app-nav').append(link);
   }
 }
+function initializeHome() {
+  $('home-title').textContent = config.platform.name;
+  const sop = config.apps.find(app => app.id === 'sop');
+  const order = config.apps.find(app => app.id === 'orderiq');
+  const denied = scoped ? summaryDenied : null;
+  $('reconciliation-panel').hidden = scoped && !sop;
+  $('workbench-calendar').hidden = scoped && !order;
+  if (!scoped || sop) reconciliation = createReconciliationPanel($('reconciliation-panel'), sop, denied);
+  if (order?.status === 'ready') {
+    brief = createOrderBrief($('order-brief'), order, config.platform.loadTimeoutMs, () => activeFrame);
+  }
+  if (!scoped || order) calendar = createOrderCalendar($('workbench-calendar'), order, denied);
+  document.querySelector('.home-directory').hidden = scoped && config.apps.length === 0;
+  renderDirectory();
+}
+
 function renderDirectory() {
   const list = $('home-apps');
   list.replaceChildren();
@@ -335,7 +362,7 @@ function overlay(title, detail, loading = false, tone = 'error') {
     statusIcon.replaceChildren(icon(statusIcons[tone] || 'alert'));
   }
   $('retry-app').hidden = loading || config.apps.find(app => app.id === current)?.status !== 'ready';
-  $('back-home').hidden = loading;
+  $('back-home').hidden = loading || !config.platform.canAccessHome;
   $('frame-message').textContent = title;
   $('frame-detail').textContent = detail;
 }
@@ -431,11 +458,12 @@ async function openApp(app, { reload = false } = {}) {
 function navigate() {
   if (!config) return;
   current = routeFromHash(location.hash, config);
-  const canonical = current === 'home' ? '#/home' : `#/app/${current}`;
+  const canonical = !current ? '#/no-access' : current === 'home' ? '#/home' : `#/app/${current}`;
   if (location.hash !== canonical) history.replaceState(null, '', canonical);
   const app = config.apps.find(app => app.id === current);
   $('home-view').hidden = current !== 'home';
-  $('app-view').hidden = current === 'home';
+  $('app-view').hidden = !app;
+  $('empty-directory').hidden = !scoped || config.apps.length > 0;
   document.title = app ? `${app.name} · ${config.platform.name}` : config.platform.name;
   primaryNav.querySelectorAll('.nav-item').forEach(link => {
     const active = (link.dataset.app || 'home') === current;
@@ -447,7 +475,7 @@ function navigate() {
     reconciliation?.hide();
     calendar?.hide();
     openApp(app);
-  } else {
+  } else if (current === 'home') {
     stopLoading();
     void reconciliation?.refresh();
     void calendar?.refresh();
@@ -463,9 +491,11 @@ function clearWorkspace() {
   reconciliation?.hide();
   calendar?.hide();
   brief?.dispose();
-  config = calendar = reconciliation = brief = null;
+  config = calendar = reconciliation = brief = current = null;
+  setHomeAccess(false);
+  $('empty-directory').hidden = true;
   hideTooltip();
-  document.title = $('home-title').textContent;
+  document.title = initialHome.querySelector('#home-title').textContent;
   $('app-title').textContent = '';
   $('app-nav').hidden = false;
   $('app-nav').replaceChildren();
@@ -535,6 +565,7 @@ async function readRegistry(signal) {
     if (config && next.platform.accessScope === config.platform.accessScope) {
       if ($('boot-state').hidden) return true;
       $('app-nav').hidden = false;
+      setHomeAccess(config.platform.canAccessHome);
       manageAccess.hidden = !config.platform.canManageAccess;
       $('boot-state').hidden = true;
       navigate();
@@ -549,30 +580,17 @@ async function readRegistry(signal) {
     }
     config = next;
     previousAccount = window.planHubFrameAccount.reportedAccount ?? undefined;
-    const brand = sidebar.querySelector('.brand');
     brand.setAttribute('aria-label', config.platform.name);
     brand.title = config.platform.name;
     $('brand-organization').textContent = config.platform.organization || '智选车';
     const brandName = $('brand-name');
     const shortName = config.platform.shortName || config.platform.name;
     if (brandName.textContent !== shortName) brandName.textContent = shortName;
-    $('home-title').textContent = config.platform.name;
+    setHomeAccess(config.platform.canAccessHome);
     manageAccess.hidden = !scoped || !config.platform.canManageAccess;
     renderNavigation();
-    const sop = config.apps.find(app => app.id === 'sop');
-    const order = config.apps.find(app => app.id === 'orderiq');
-    const denied = scoped ? summaryDenied : null;
-    $('reconciliation-panel').hidden = scoped && !sop;
-    $('workbench-calendar').hidden = scoped && !order;
-    if (!scoped || sop) reconciliation = createReconciliationPanel($('reconciliation-panel'), sop, denied);
-    if (order?.status === 'ready') {
-      brief = createOrderBrief($('order-brief'), order, config.platform.loadTimeoutMs, () => activeFrame);
-    }
-    if (!scoped || order) calendar = createOrderCalendar($('workbench-calendar'), order, denied);
-    const empty = scoped && config.apps.length === 0;
-    $('empty-directory').hidden = !empty;
-    document.querySelector('.home-directory').hidden = empty;
-    renderDirectory();
+    if (config.platform.canAccessHome) initializeHome();
+    else $('home-view').replaceChildren();
     $('boot-state').hidden = true;
     navigate();
     syncDrawer();
@@ -584,6 +602,8 @@ async function readRegistry(signal) {
     if (retain) {
       hideTooltip();
       admin.reset();
+      setHomeAccess(false);
+      $('empty-directory').hidden = true;
       manageAccess.hidden = $('app-nav').hidden = $('home-view').hidden = $('app-view').hidden = true;
       $('boot-state').hidden = false;
     } else if (config) clearWorkspace();

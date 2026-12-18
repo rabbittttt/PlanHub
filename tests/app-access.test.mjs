@@ -13,7 +13,7 @@ const config={
 const alice='DEPT\\alice', bob='bob@corp.example', carol='DEPT\\carol';
 const grants=[
   {accounts:[alice,bob,carol],apps:['orderiq']},
-  {accounts:[alice],apps:['sop']},
+  {accounts:[alice],apps:['sop','home']},
   {accounts:['DEPT\\dave'],apps:['reports']}
 ];
 const app=id=>({id,name:id,url:'/'+id+'/',enabled:true,status:'ready'});
@@ -68,13 +68,15 @@ test('access lists merge for the authenticated account and expose only its menu'
   const allowed=JSON.parse((await request('dept\\ALICE')).body);
   assert.deepEqual(ids(allowed),['orderiq','sop']);
   assert.equal(allowed.platform.defaultApp,'sop');
+  assert.equal(allowed.platform.canAccessHome,true);
   const response=await request(bob.toUpperCase(),'/config/apps.json?v=1');
   assert.equal(response.status,200);
   assert.match(response.headers['cache-control'],/no-store/);
   assert.doesNotMatch(response.body,/alice|corp\.example|carol|dave|appAccess|accounts|"sop"|"reports"/i);
   const limited=JSON.parse(response.body);
   assert.deepEqual(ids(limited),['orderiq']);
-  assert.equal(limited.platform.defaultApp,'home');
+  assert.equal(limited.platform.defaultApp,null);
+  assert.equal(limited.platform.canAccessHome,false);
   assert.ok(limited.platform.accessScope);
   const sameRights=JSON.parse((await request(carol)).body);
   assert.deepEqual(ids(sameRights),ids(limited));
@@ -84,6 +86,17 @@ test('access lists merge for the authenticated account and expose only its menu'
   assert.equal(head.status,200);
   assert.equal(head.body,'');
   assert.deepEqual(ids(JSON.parse((await request(alice)).body)),['orderiq','sop']);
+});
+
+test('revoking home changes the scope even when both the app list and default stay the same',async t=>{
+  const before=await fixture(t,{...config,appAccess:grants});
+  const after=await fixture(t,{...config,appAccess:[{accounts:[alice],apps:['orderiq','sop']}]});
+  const first=JSON.parse((await before.request(alice)).body);
+  const next=JSON.parse((await after.request(alice)).body);
+  assert.deepEqual(first.groups,next.groups);
+  assert.equal(first.platform.defaultApp,next.platform.defaultApp);
+  assert.notEqual(first.platform.accessScope,next.platform.accessScope);
+  assert.equal(next.platform.canAccessHome,false);
 });
 
 test('application permissions cover SOP, services and static releases before any upstream call',async t=>{
@@ -118,7 +131,8 @@ test('missing policy retains old deployments; empty policy and unknown users hav
     assert.equal((await request(actor,'/')).status,200);
     const menu=JSON.parse((await request(actor)).body);
     assert.deepEqual(ids(menu),[]);
-    assert.equal(menu.platform.defaultApp,'home');
+    assert.equal(menu.platform.defaultApp,null);
+    assert.equal(menu.platform.canAccessHome,false);
     assert.equal((await request(actor,'/orderiq/')).status,403);
     assert.deepEqual(calls,[]);
   }
@@ -129,7 +143,7 @@ test('invalid grants fail validation and unbound apps fail at portal creation',(
   const valid={accounts:[alice],apps:['orderiq']};
   for(const appAccess of [null,{},[null],[{}],[{...valid,accounts:alice}],
     [{...valid,accounts:[]}],[{...valid,apps:[]}],[{...valid,other:true}],
-    [{...valid,accounts:['*']}],[{...valid,apps:['*']}],
+    [{...valid,apps:['planhub']}],[{...valid,accounts:['*']}],[{...valid,apps:['*']}],
     [{accounts:[alice],apps:'orderiq'}],[{accounts:[42],apps:['orderiq']}],[{accounts:[alice],apps:[false]}]]){
     const invalid={...config,appAccess};
     assert.throws(()=>validateRuntime(invalid));

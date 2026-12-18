@@ -103,6 +103,7 @@ export function createAccessManager(config, bindings, payload, database, {develo
   const apps = registry.groups.flatMap(group => group.apps)
     .filter(app => app.enabled && app.id !== 'planhub' && Object.hasOwn(bindings, app.id))
     .map(({id,name}) => ({id,name}));
+  apps.unshift({id:'home', name:'工作台首页'});
   const allowedIds = new Set(apps.map(app => app.id));
   // Existing installations keep their bootstrap list until the first role edit.
   // Never union removed administrators back into the policy on restart.
@@ -113,7 +114,7 @@ export function createAccessManager(config, bindings, payload, database, {develo
   }, bindings);
   // Validate stored rows before filtering retired applications. Only new edits
   // require every application to be in this particular release.
-  const seed = direct && !Object.hasOwn(config, 'appAccess') && !bootstrap.length && apps.length
+  const seed = direct && !Object.hasOwn(config, 'appAccess') && !bootstrap.length
     ? {...config, appAccess:[{accounts:[debug], apps:[...allowedIds]}]} : config;
   const initial = compileAppAccess(saved === null ? {...seed, accessAdmins:withLocalAdmin(bootstrap)} : {...config, accessAdmins:savedAdmins ?? bootstrap, appAccess:rulesFromMembers(saved.members)});
   const active = initial.members().map(({account, apps}) => ({

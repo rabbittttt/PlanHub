@@ -11,23 +11,23 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=calendar-20261215">
+  <link rel="stylesheet" href="./css/portal.css?v=home-access">
   <!--planhub-hima-->
   <script src="./js/frame-account.js?v=frame-origin-20261217"></script>
-  <script type="module" src="./js/portal.js?v=frame-origin-20261217"></script>
+  <script type="module" src="./js/portal.js?v=home-access"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到工作区</a>
   <div class="shell">
     <aside class="sidebar">
       <div class="sidebar-heading">
-        <a class="brand" href="#/home" aria-label="智选车计划部工作台" title="智选车计划部工作台">
+        <a class="brand" aria-label="智选车计划部工作台" title="智选车计划部工作台">
           <img class="brand-mark" src="./assets/planning-icon.svg?v=clear-p-20261119" width="36" height="36" alt="">
           <span class="brand-copy"><span id="brand-organization" class="brand-organization">智选车</span><strong id="brand-name">计划部工作台</strong></span>
         </a>
       </div>
       <nav id="primary-navigation" class="primary-navigation" aria-label="工作台导航">
-        <a class="nav-item home-link" href="#/home" id="home-link" aria-label="工作台" data-tooltip="工作台"><span data-icon="grid"></span><span class="nav-label">工作台</span></a>
+        <a class="nav-item home-link" href="#/home" id="home-link" hidden aria-label="工作台" data-tooltip="工作台"><span data-icon="grid"></span><span class="nav-label">工作台</span></a>
         <div id="app-nav"></div>
       </nav>
       <button id="nav-toggle" class="nav-toggle" type="button" aria-label="展开应用导航" data-tooltip="展开应用导航" aria-expanded="false" aria-controls="primary-navigation"><span data-icon="panel"></span><span class="nav-label" aria-hidden="true">收起导航</span></button>
@@ -76,13 +76,13 @@
           </table>
           <section id="calendar-day-details" class="calendar-detail" aria-label="当日标注" hidden></section>
         </section>
-        <p id="empty-directory" class="empty-state" role="status" hidden>当前账号暂无可访问的应用</p>
         <nav class="home-directory" aria-labelledby="directory-title">
           <h2 id="directory-title">应用入口</h2>
           <ul id="home-apps" class="app-directory"></ul>
         </nav>
       </section>
 
+      <p id="empty-directory" class="empty-state" role="status" hidden>当前账号暂无可访问的应用</p>
       <section id="app-view" class="app-view" hidden aria-labelledby="app-title">
         <h1 id="app-title" class="sr-only"></h1>
         <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><h2 id="frame-message"></h2><p id="frame-detail"></p><div id="frame-actions" class="frame-actions"><button id="retry-app" class="primary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>

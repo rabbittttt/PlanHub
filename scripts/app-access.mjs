@@ -21,7 +21,7 @@ export function compileAppAccess(config, bindings) {
     }
     for (const id of rule.apps) {
       if (typeof id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(id) ||
-          id === 'planhub' || id === 'home' || (bindings && !Object.hasOwn(bindings, id))) {
+          id === 'planhub' || (id !== 'home' && bindings && !Object.hasOwn(bindings, id))) {
         throw new Error('Invalid or unpublished app in appAccess[' + index + '].');
       }
     }
@@ -42,12 +42,14 @@ export function compileAppAccess(config, bindings) {
     })).filter(group => group.apps.length);
     const hasDefault = visible.some(group => group.apps.some(app =>
       app.id === platform.defaultApp && app.status === 'ready'));
-    const defaultApp = hasDefault ? platform.defaultApp : 'home';
+    // Home is a portal view, never a proxy binding or an application in groups.
+    const canAccessHome = allows(actor, 'home');
+    const defaultApp = hasDefault ? platform.defaultApp : canAccessHome ? 'home' : null;
     // Only an opaque change marker goes to the browser. Never accept it as a credential.
     const canManageAccess = canManage(actor);
     const accessScope = createHmac('sha256', config.proxySecret)
-      .update('planhub-access-v1:').update(JSON.stringify([actor.toLowerCase(), canManageAccess, defaultApp, visible])).digest('hex');
-    return {platform: {...platform, defaultApp, accessScope, canManageAccess}, groups: visible};
+      .update('planhub-access-v1:').update(JSON.stringify([actor.toLowerCase(), canManageAccess, canAccessHome, defaultApp, visible])).digest('hex');
+    return {platform: {...platform, defaultApp, accessScope, canManageAccess, canAccessHome}, groups: visible};
   }
 
   return {allows, registry, canManage, members};

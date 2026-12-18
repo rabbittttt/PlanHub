@@ -24,6 +24,31 @@ test('configuration keeps enabled apps and resolves default, explicit and unknow
   }
 });
 
+test('scoped routes require a home grant and fall back to an authorized destination', () => {
+  const raw = registry();
+  raw.platform = {name:'门户',accessScope:'member',defaultApp:'home'};
+  const apps = raw.groups[0].apps;
+  apps.push({...apps[0], id:'first', order:1});
+  for (const grant of [undefined, false, true]) {
+    if (grant !== undefined) raw.platform.canAccessHome = grant;
+    const config = validateConfig(raw);
+    for (const hash of ['', '#/home', '#/app/home', '#/unknown', '#/app/hidden']) {
+      assert.equal(routeFromHash(hash, config), grant ? 'home' : 'first', hash);
+    }
+    assert.equal(routeFromHash('#/app/orderiq', config), 'orderiq');
+  }
+  raw.platform.canAccessHome = false;
+  raw.platform.defaultApp = 'orderiq';
+  assert.equal(routeFromHash('#/home', validateConfig(raw)), 'orderiq');
+  raw.platform.defaultApp = null;
+  raw.groups[0].apps = [apps[2]];
+  assert.equal(routeFromHash('#/home', validateConfig(raw)), 'sop');
+  raw.groups = [];
+  assert.equal(routeFromHash('#/home', validateConfig(raw)), null);
+  raw.platform.canAccessHome = 'false';
+  assert.throws(() => validateConfig(raw), /首页权限/);
+});
+
 test('application addresses reject origins, traversal and unscoped roots', () => {
   assert.equal(localPath('/orderiq/'), '/orderiq/');
   assert.equal(localPath('/business/forecast-v2/'), '/business/forecast-v2/');

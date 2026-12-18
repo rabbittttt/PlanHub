@@ -11,6 +11,9 @@ export function validateConfig(raw) {
   const platform = { ...raw.platform };
   if (Object.hasOwn(platform, 'accessScope') && (typeof platform.accessScope !== 'string' || !platform.accessScope.trim())) throw new Error('访问范围配置无效');
   if (Object.hasOwn(platform, 'canManageAccess') && typeof platform.canManageAccess !== 'boolean') throw new Error('管理权限配置无效');
+  if (Object.hasOwn(platform, 'canAccessHome') && typeof platform.canAccessHome !== 'boolean') throw new Error('首页权限配置无效');
+  // Only an unscoped legacy registry can omit the home grant and still show it.
+  platform.canAccessHome ??= !platform.accessScope;
   platform.loadTimeoutMs ??= 20000;
   if (!Number.isInteger(platform.loadTimeoutMs) || platform.loadTimeoutMs < 1000 || platform.loadTimeoutMs > 120000) throw new Error('加载超时必须为 1000–120000 毫秒');
   if (platform.identityEndpoint != null && !/^\/api\/[a-zA-Z0-9/_-]+$/.test(platform.identityEndpoint)) throw new Error('用户信息接口必须为同源 /api/ 路径');
@@ -28,15 +31,19 @@ export function validateConfig(raw) {
     }) };
   });
   const apps = groups.flatMap(group => group.apps).filter(app => app.enabled);
-  platform.defaultApp ??= 'home';
-  if (platform.defaultApp !== 'home' && !apps.some(app => app.id === platform.defaultApp && app.status === 'ready')) throw new Error('默认应用必须已启用且接入完成');
+  if (platform.defaultApp == null || platform.defaultApp === 'home') {
+    const ordered = orderedApps(apps);
+    platform.defaultApp = platform.canAccessHome ? 'home' :
+      (ordered.find(app => app.status === 'ready') ?? ordered[0])?.id ?? null;
+  } else if (!apps.some(app => app.id === platform.defaultApp && app.status === 'ready')) {
+    throw new Error('默认应用必须已启用且接入完成');
+  }
   return { platform, groups, apps };
 }
 export function routeFromHash(hash, config) {
   const match = /^#\/app\/([a-z][a-z0-9-]*)$/.exec(hash);
-  if (hash === '#/home') return 'home';
   if (match && config.apps.some(app => app.id === match[1])) return match[1];
-  return hash ? 'home' : config.platform.defaultApp;
+  return hash && config.platform.canAccessHome ? 'home' : config.platform.defaultApp;
 }
 
 export function orderedApps(apps) {

@@ -137,7 +137,7 @@ test('local-debug can edit development grants, lose and recover app access witho
     assert.equal(response.status,200);
     const data=await response.json();
     assert.deepEqual(data.admins,['local-debug']);
-    assert.deepEqual(data.apps.map(app=>app.id),['external']);
+    assert.deepEqual(data.apps.map(app=>app.id),['home','external']);
     return data;
   };
   const save=(revision,members,source=origin)=>fetch(endpoint,{
@@ -155,7 +155,7 @@ test('local-debug can edit development grants, lose and recover app access witho
   });
   assert.equal((await replaceAdmins(['another'])).status,400);
   assert.equal((await list()).revision,initial.revision);
-  const debug={account:'local-debug',apps:['external']};
+  const debug={account:'local-debug',apps:['home','external']};
   const other={account:'DEPT\\member',apps:['external']};
   assert.deepEqual(initial.members,[debug]);
   const untrusted=await new Promise((resolve,reject)=>{

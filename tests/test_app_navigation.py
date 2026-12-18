@@ -42,7 +42,7 @@ class AppNavigationTests(unittest.TestCase):
         self.local_preview = False
         self.reconcile_headers = {}
         owner = self
-        self.config = {'platform': {'name': 'Fixture portal', 'defaultApp': 'home', 'loadTimeoutMs': 1000},
+        self.config = {'platform': {'name': 'Fixture portal', 'defaultApp': 'home', 'canAccessHome': True, 'loadTimeoutMs': 1000},
                   'groups': [{'id': 'test', 'name': 'Fixture apps', 'apps': [
                       {'id': name, 'name': name, 'url': f'/{name}/', 'enabled': True,
                        'description': f'Introduction for {name}',
@@ -377,10 +377,10 @@ class AppNavigationTests(unittest.TestCase):
         page = self.page
         manage = page.locator('#access-manage')
         self.assertTrue(manage.is_hidden())
-        self.config['platform'].update(accessScope='admin', canManageAccess=True)
+        self.config['platform'].update(accessScope='admin', canManageAccess=True, canAccessHome=False)
         self.config['groups'].clear()
         state = dict(revision='original', admins=['TEAM\\admin'], members=[],
-                     apps=[dict(id='alpha', name='Alpha'), dict(id='beta', name='Beta')])
+                     apps=[dict(id='home', name='工作台首页'), dict(id='alpha', name='Alpha'), dict(id='beta', name='Beta')])
         writes = []
 
         def access(route):
@@ -413,9 +413,10 @@ class AppNavigationTests(unittest.TestCase):
         page.locator('#access-save').click()
         dialog.wait_for(state='hidden')
         self.assertEqual(writes, [{'revision': 'original', 'members': [
-            {'account': 'team\\user', 'apps': ['alpha']}]}])
+            {'account': 'team\\user', 'apps': ['home', 'alpha']}]}])
         manage.click()
         search.fill('USER')
+        self.assertTrue(dialog.get_by_label('工作台首页').is_checked())
         self.assertTrue(dialog.get_by_label('Alpha').is_checked())
         page.locator('#access-remove').click()
         state['revision'] = 'edited-elsewhere'
@@ -904,6 +905,52 @@ class AppNavigationTests(unittest.TestCase):
                 target.wait_for_function("account => window.lastAccount === account", arg=account)
             self.assertIsNone(other.evaluate('window.lastAccount'))
 
+    def test_home_grant_controls_bookmarks_summaries_and_revocation(self):
+        page = self.page
+        platform = self.config['platform']
+        platform.update(accessScope='apps-only', canAccessHome=False, defaultApp=None)
+        apps = self.config['groups'][0]['apps']
+        reconcile = self.register_reconciliation()
+        apps.append(dict(id='orderiq', name='订单分析', url='/orders/', enabled=True, status='ready'))
+        page.goto(self.origin + '/?member#/home')
+        page.wait_for_selector('#app-frame[data-app="alpha"]')
+        self.assertEqual(page.evaluate('location.hash'), '#/app/alpha')
+        self.assertIsNone(page.locator('.brand').get_attribute('href'))
+        self.assertTrue(page.locator('#home-link').is_hidden())
+        self.assertEqual(page.locator('#home-view > *').count(), 0)
+        self.assertFalse(any(path.startswith(('/orders/', '/custom-sop/')) for method, path in self.counts))
+        self.navigate('pending', ready=False)
+        page.wait_for_selector('#frame-overlay:visible #frame-message:not(:empty)')
+        self.assertTrue(page.locator('#back-home').is_hidden())
+        self.navigate('beta')
+        page.evaluate("location.hash='/home'")
+        page.wait_for_selector('#app-frame[data-app="alpha"]')
+
+        # Home may change independently of all business grants.
+        platform.update(accessScope='with-home', canAccessHome=True)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        with page.expect_request('**' + reconcile):
+            page.locator('#home-link').click()
+        page.wait_for_selector('#home-apps a')
+        page.wait_for_selector('#order-brief-frame', state='attached')
+        platform.update(accessScope='revoked', canAccessHome=False)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_selector('#app-frame[data-app="alpha"]')
+        self.assertEqual(page.locator('#home-view > *, #order-brief-frame').count(), 0)
+        self.assertTrue(page.locator('#home-link').is_hidden())
+        self.assertEqual(page.evaluate('location.hash'), '#/app/alpha')
+
+        apps.clear()
+        platform.update(accessScope='admin-only', canManageAccess=True)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_selector('#empty-directory')
+        self.assertEqual(page.evaluate('location.hash'), '#/no-access')
+        self.assertTrue(page.locator('#access-manage').is_visible())
+        self.assertEqual(page.locator('#home-view:visible, #app-view:visible, iframe').count(), 0)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        page.locator('#nav-toggle').click()
+        self.assertTrue(page.locator('#access-manage:focus').count())
+
     def test_scoped_registry_hides_unavailable_modules_and_handles_empty_access(self):
         self.config['platform'].update(accessScope='first', loadTimeoutMs=20000)
         apps = self.config['groups'][0]['apps']
@@ -924,6 +971,11 @@ class AppNavigationTests(unittest.TestCase):
         self.page.get_by_text('当前账号暂无可访问的应用').wait_for()
         self.assertEqual(self.page.evaluate("location.hash"), '#/home')
         self.assertEqual(self.page.locator('#app-nav a,#home-apps a,iframe').count(), 0)
+        title = self.page.locator('#home-title').bounding_box()
+        empty = self.page.locator('#empty-directory').bounding_box()
+        self.assertGreaterEqual(empty['y'], title['y'] + title['height'])
+        self.assertLess(empty['y'] + empty['height'], 870)
+        self.assertFalse(any('/api/' in path for method, path in self.counts))
         self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 390)
 
     def test_scoped_frames_keep_same_account_drafts_but_reset_on_switch_and_signout(self):
