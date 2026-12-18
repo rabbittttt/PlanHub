@@ -1,20 +1,29 @@
-# 订单分析结果数据库：给网页那边 AI 的适配说明
+# 订单分析结果数据库：给网页这边 AI 的适配说明
 
-> 写于 2026-12-18。数据方是 `../订单分析`（run_all 这套代码，在另一台电脑）。
-> 本文只描述**数据格式和读取约定**，不涉及订单分析仓库内部实现。那边实现怎么改不用告诉我们；
-> 页面侧只需要按本文把“读订单汇总里的 Excel”改成“只读 order-analysis.sqlite3”。
+> 写于 2026-12-18。数据方是另一台电脑上的 `订单分析` 项目（run_all 这套代码），本机只维护网页。
+> 本文只描述**数据格式和读取约定**。页面侧要做的事只有一件：把“读共享订单汇总里的结果 Excel”
+> 改成“只读 order-preprocess.sqlite3”，读出来的内容与同名 Excel 一致：工作表名、行列坐标、数值、百分比、合并单元格都在。
 
-## 1. 一句话
+## 1. 本机怎么拿到库（你没有真库，需要自己造）
 
-订单分析的 8 个结果表（《订单7级转化报表》《小订选配比例分析》《锁单选配比例分析》《首销期订单节奏》《小订退订分析》《选配金统计》《SKU收敛度报告》《大定选配比例分析》）
-现在可以**不写 Excel**，直接写进一个 SQLite 文件。网页只要换数据源，读出来的内容与原来读同名 Excel 一致：
-工作表名、行列坐标、数值、百分比、合并单元格都在。
+真库只在跑真实数据的电脑上生成，**不要等它传过来，本机造一份假数据的**：
 
-那边没有真实库，用的是**与真实库格式完全相同的假数据**：`staging/order-analysis.fake.sqlite3`
-（由真实库文件的拷贝生成，结构与数据一致，保存日期为 2026-12-17，不要拿这些数字当业务结论）。
-本地路径约定：通过环境变量 `ORDER_ANALYSIS_DB` 指向假库；开发机上是 `staging/order-analysis.fake.sqlite3`（相对门户根目录）。
-
-正式环境里这个文件的位置由部署决定，不要写死路径；只读环境变量，其次按“门户根目录同级的 `工作台数据/database/order-analysis/order-analysis.sqlite3`”兜底。
+1. 订单分析仓库里有一个独立脚本 `订单分析/scripts/tools/build_order_preprocess_fake_db.py`
+   （只依赖 openpyxl，不 import 订单分析的其它代码，可以直接拷到任何地方运行）：
+   ```
+   pip install "openpyxl>=3.1,<4"
+   python 订单分析/scripts/tools/build_order_preprocess_fake_db.py \
+       --source <假数据 Excel 所在目录> \
+       --db staging/order-preprocess.sqlite3
+   ```
+   目录里放你现有的假数据 Excel，**文件名必须与正式结果一致**（例如 `鸿蒙智行小订退订分析.xlsx`，
+   带品牌前缀、带 `.xlsx` 后缀）；没有的成绩表可以不放。生成的库结构、百分比规则、区块切分与真库逐格一致
+   （该脚本已用真库比对验证过），保存时间写成本次生成时间。
+2. 网页按本文第 2～4 节只读这个文件（文件约 0.5 GB，查询请按 `run_id + sheet_key` 走主键，不要整表扫）。本机开发约定：环境变量 `ORDER_ANALYSIS_DB` 指向
+   `staging/order-preprocess.sqlite3`（相对门户根目录，`staging/` 已被 gitignore）。
+   正式环境里这个文件的位置由部署决定，不要写死路径；先读环境变量，再按“门户根目录同级的
+   `工作台数据/database/order-preprocess/order-preprocess.sqlite3`”兜底。
+3. 假数据 Excel 更新后重新跑一遍脚本即可；网页代码不用改，只重启服务。
 
 ## 2. 必须先认可的三条约定
 
@@ -213,13 +222,14 @@ rows = pd.read_sql_query(
 
 ## 7. 验收方法（用假库）
 
-1. `sqlite3 staging/order-analysis.fake.sqlite3`，检查：
-   - `SELECT file_name, saved_at FROM run_file ORDER BY file_name;` → 恰好 8 个文件；
+1. `sqlite3 staging/order-preprocess.sqlite3`，检查：
+   - `SELECT file_name, saved_at FROM run_file ORDER BY file_name;` → 你放进假数据目录的每个文件一行；
    - 随便挑一个 sheet：`SELECT * FROM sheet WHERE parent_key=(SELECT file_id FROM run_file WHERE file_name='鸿蒙智行小订退订分析.xlsx' LIMIT 1) LIMIT 5;`
 2. 页面上挑 3 个原先有 Excel 的指标对比（例如“小订退订分析 / 鸿蒙智行 Q3 版 2026款_日度退订 / 累计小订退”总计数），与改造前截图逐数核对；
    百分比按第 2 节规则读出来应是 52.3 这种“显示值”。
 3. 让页面在“文件不存在”的情况下（例如把环境变量指向空目录）给出明确错误，而不是白屏或 0。
-4. 真实数据到位后（那边在正式机跑一次 database 模式），只需要换 `ORDER_ANALYSIS_DB` 的路径，不再改代码。
+   库里没有某个结果文件时（假数据缺表，或跑完还没写过）也要按“暂无数据”处理。
+4. 真实数据到位后（订单分析在正式机跑一次 database 模式），只需要换 `ORDER_ANALYSIS_DB` 的路径，不再改代码。
 
 ## 8. 不要做的事
 
