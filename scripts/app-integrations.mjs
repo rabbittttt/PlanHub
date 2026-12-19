@@ -176,6 +176,9 @@ export async function loadAppIntegrations(root,{env=process.env}={}) {
           for(const key of Object.keys(serviceEnv)){
             if(['PLANHUB_DATA_ROOT','PLANHUB_APP_DATA_DIR'].includes(key.toUpperCase()))delete serviceEnv[key];
           }
+          if(['orderiq','forecast','quicklook','vehicle-config'].includes(id)){
+            serviceEnv.ORDER_PREPROCESS_DB=env.ORDER_PREPROCESS_DB||path.join(persistentRoot,'database','order-preprocess','order-preprocess.sqlite3');
+          }
           app.start.env={...serviceEnv,PLANHUB_DATA_ROOT:persistentRoot,PLANHUB_APP_DATA_DIR:path.join(persistentRoot,'database',id)};
         }
         if(sharedDataRoot){

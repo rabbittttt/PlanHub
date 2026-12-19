@@ -111,11 +111,18 @@ export async function resolvePreviewSettings(args=process.argv.slice(2),{root=RO
     }
   }
   const vehicleRulesDb=configured(values['vehicle-rules-db']||env.SOP_VEHICLE_RULES_DB||local.vehicleRulesDb)||path.join(persistentRoot||path.resolve(root,'..','工作台数据'),'database','vehicle-config','rules','rules.sqlite3');
+  const orderMode=env.ORDER_SOURCE_MODE?.trim().toLowerCase()||'auto';
+  const orderRoot=persistentRoot||path.resolve(root,'..','工作台数据');
+  // Explicit seeds stay isolated unless the caller also selects a shared source.
+  const orderDatabase=env.ORDER_PREPROCESS_DB
+    ? path.resolve(sharedDataRoot||path.join(orderRoot,'shared'),'..',env.ORDER_PREPROCESS_DB)
+    : dataRootExplicit&&!sharedDataRoot?null:path.join(orderRoot,'database','order-preprocess','order-preprocess.sqlite3');
+  const hasOrders=Boolean(dataRoot&&orderMode!=='excel'&&orderDatabase&&existsSync(orderDatabase));
   let salesSourceDir=dataRoot?path.join(dataRoot,'input_file'):null;
   let planSourceFile=dataRoot?path.join(dataRoot,'input_file','SOP计划维护.xlsx'):null;
   if(dataRoot) {
     const sharedRoot=sharedDataRoot||path.resolve(resolvedSource,'..','工作台数据','shared');
-    let useShared=Boolean(sharedDataRoot);
+    let useShared=Boolean(sharedDataRoot||hasOrders);
     if(!useShared&&!dataRootExplicit&&(!env.SOP_SOURCE_DIR||!env.SOP_PLAN_DIR)) {
       try {
         if(!(await stat(sharedRoot)).isDirectory())throw new Error(`共享数据根路径不是目录：${sharedRoot}`);
@@ -127,12 +134,16 @@ export async function resolvePreviewSettings(args=process.argv.slice(2),{root=RO
     const planDirectory=configured(env.SOP_PLAN_DIR)||(!dataRootExplicit&&useShared?path.join(sharedRoot,'SOP计划'):null);
     if(planDirectory)planSourceFile=path.join(planDirectory,'SOP计划维护.xlsx');
     try {
-      await requirePath(path.join(dataDirectory,'sales.json'),'SOP 销售数据');
-      await requirePath(salesSourceDir,'SOP 销售来源目录',true);
+      if(!hasOrders) {
+        await requirePath(path.join(dataDirectory,'sales.json'),'SOP 销售数据');
+        await requirePath(salesSourceDir,'SOP 销售来源目录',true);
+      } else {
+        await requirePath(orderDatabase,'订单预处理库');
+      }
     } catch(error) {throw new Error(`${error.message}\n--sop-source 选择运行代码，--data-root 选择持久数据项目，--snapshot --seed-from 仅用于测试；请核对实际路径。不会自动改用演示数据。`);}
     await requirePath(vehicleRulesDb,'车型配置已发布规则数据库（可用 --vehicle-rules-db 指定）');
   }
-  return {root,logRoot:developmentLogRoot(root,persistentRoot),sharedDataRoot,sourceRoot:resolvedSource,dataRoot,dataDirectory,dataRootExplicit,snapshot:Boolean(values.snapshot),demo:Boolean(values.demo),salesSourceDir,planSourceFile,vehicleRulesDb,port:values.port,backendPort:values.backendPort};
+  return {root,logRoot:developmentLogRoot(root,persistentRoot),orderMode,orderDatabase,hasOrders,sharedDataRoot,sourceRoot:resolvedSource,dataRoot,dataDirectory,dataRootExplicit,snapshot:Boolean(values.snapshot),demo:Boolean(values.demo),salesSourceDir,planSourceFile,vehicleRulesDb,port:values.port,backendPort:values.backendPort};
 }
 
 export async function assertPreviewPortsAvailable(port,backendPort) {
@@ -165,15 +176,20 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
   await mkdir(config);
   const data=snapshot?path.join(preview,'data'):dataDirectory;
   const source=snapshot?path.join(preview,'input'):salesSourceDir;
+  pythonEnv.PLANHUB_APP_DATA_DIR=data;
+  if(snapshot)pythonEnv.ORDER_PREPROCESS_DB=path.join(data,'order-preprocess.sqlite3');
+  else if(settings.orderDatabase)pythonEnv.ORDER_PREPROCESS_DB=settings.orderDatabase;
   const rules=snapshot?path.join(config,'rules.sqlite3'):vehicleRulesDb;
   const plan=snapshot?path.join(source,'SOP计划维护.xlsx'):planSourceFile;
   if(snapshot) {
     for(const dir of [data,source])await mkdir(dir);
     if(dataRoot) {
-      await copyFile(path.join(dataDirectory,'sales.json'),path.join(data,'sales.json'));
+      const published=path.join(dataDirectory,'sales.json');
+      if(!settings.hasOrders||existsSync(published))await copyFile(published,path.join(data,'sales.json'));
       try {await copyFile(path.join(dataDirectory,'source_settings.json'),path.join(data,'source_settings.json'));}
       catch(error) {if(error.code!=='ENOENT')throw error;}
-      for(const entry of await readdir(salesSourceDir,{withFileTypes:true})) {
+      const entries=settings.hasOrders&&!existsSync(salesSourceDir)?[]:await readdir(salesSourceDir,{withFileTypes:true});
+      for(const entry of entries) {
         const name=entry.name.toLowerCase();
         if(entry.isFile()&&name.endsWith('.xlsx')&&!entry.name.startsWith('~$')&&!name.endsWith('.pending.xlsx')&&name!=='sop计划维护.xlsx')await copyFile(path.join(salesSourceDir,entry.name),path.join(source,entry.name));
       }
@@ -187,6 +203,7 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
         if(result.error||result.status!==0)throw new Error('无法建立 SQLite 在线备份：'+source);
       };
       backup(vehicleRulesDb,rules);
+      if(settings.hasOrders)backup(settings.orderDatabase,pythonEnv.ORDER_PREPROCESS_DB);
       try { await stat(originalDb); backup(originalDb,path.join(data,'sop.sqlite3')); }
       catch(error) {if(error.code!=='ENOENT')throw error;}
     } else {

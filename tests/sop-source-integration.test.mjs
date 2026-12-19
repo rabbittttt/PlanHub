@@ -278,6 +278,22 @@ test('missing vehicle rule database identifies the required data source', async 
 });
 
 
+test('SOP accepts an order database before the first Excel folder or sales snapshot exists',async t=>{
+  const {base,root}=await fixture(t);
+  await source(path.join(base,'SOP维护'));
+  const rules=path.join(base,'rules.sqlite3');writeVehicleRules(rules);
+  const orders=path.join(base,'state','database','order-preprocess','order-preprocess.sqlite3');
+  await mkdir(path.dirname(orders),{recursive:true});
+  await writeFile(orders,'fixture'); // preflight checks the path, Python checks the schema
+  const args=['--vehicle-rules-db',rules];
+  const env={PLANHUB_DATA_ROOT:path.join(base,'state'),SHARED_DATA_ROOT:path.join(base,'shared')};
+  const settings=await resolvePreviewSettings(args,{root,env});
+  assert.equal(settings.orderDatabase,orders);
+  assert.equal(settings.hasOrders,true);
+  assert.equal(settings.salesSourceDir,path.join(base,'shared','订单汇总'));
+  await assert.rejects(resolvePreviewSettings(args,{root,env:{...env,ORDER_SOURCE_MODE:'excel'}}),/SOP 销售数据不存在/);
+});
+
 test('SOP uses the same portal shared root and never silently falls back when it is missing',async t=>{
   const {base,root}=await fixture(t);
   const original=await source(path.join(base,'source'));await data(original);

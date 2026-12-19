@@ -79,9 +79,16 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   for(const key of Object.keys(env))if(/^(SOP_.*|ORDER_DASHBOARD_.*|DATA_QUICKLOOK_.*|SALES_FORECAST_.*|SHARED_DATA_ROOT|PLANHUB_DATA_ROOT|VEHICLE_CONFIG_.*|PYTHONPATH|PYTHONHOME|PLANHUB_PYTHON_APP_ROOT)$/.test(key))delete env[key];
   for(const [key,value] of Object.entries(binding.environment??{}))env[key]=expand(value,tokens);
   env.PLANHUB_APP_DATA_DIR=data;
+  // The input database belongs to the runtime, never to an individual app or the build host.
+  if(['orderiq','forecast','sop','quicklook','vehicle-config'].includes(id)){
+    env.ORDER_PREPROCESS_DB=pathApi.join(database,'order-preprocess','order-preprocess.sqlite3');
+  }
   env.PLANHUB_APP_LOG_DIR=pathApi.join(runtime,'logs',id);
   if(id==='sop'){env.SOP_LOCAL_RELEASE_SECRET=config.sopSecret;env.SOP_PYTHON_PATH=python;env.SOP_LOG_DIR=pathApi.join(runtime,'logs','sop');}
-  if(id==='vehicle-config')env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;
+  if(id==='vehicle-config'){
+    env.SHARED_DATA_ROOT=shared;
+    env.VEHICLE_CONFIG_PROXY_SECRET=config.vehicleSecret;
+  }
   if(id==='forecast'&&config.proxySecret)env.SALES_FORECAST_PROXY_SECRET=forecastSecret(config);
   if(id==='quicklook')env.DATA_QUICKLOOK_SOURCE_BASE=localPath(config.quicklookSourceBase);
   return {args,env,data,shared,vehicleRulesDb:pathApi.join(vehicleData,'rules','rules.sqlite3'),healthExpected:Object.fromEntries(Object.entries(binding.healthExpected??{}).map(([k,v])=>[k,typeof v==='string'?expand(v,tokens):v]))};
