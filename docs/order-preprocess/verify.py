@@ -189,7 +189,7 @@ def sample(db, kind, *, saved="2026-12-01 12:00:00.000"):
     ).lastrowid
     sid = db.execute(
         "INSERT INTO op2_series(report_id,subject_key,scope,name,brand,phase,grain,sort_no) "
-        "VALUES(?,'demo-01','generation','示例车 2026款','示例',?,?,1)",
+        "VALUES(?,'gen:示例 车型A 2026款','generation','示例 车型A 2026款','示例',?,?,1)",
         (rid, 1 if kind == "launch" else 0, grain)
     ).lastrowid
     db.execute("INSERT INTO op2_period VALUES(?,1,?,?,?,'observed')", (sid, key, start, end))
@@ -206,7 +206,7 @@ def sample(db, kind, *, saved="2026-12-01 12:00:00.000"):
         for grain, key in (("day", day), ("all", "total")):
             sid = db.execute(
                 "INSERT INTO op2_series(report_id,subject_key,scope,name,brand,grain,sort_no) "
-                "VALUES(?,'demo-01','generation','示例车 2026款','示例',?,1)", (rid, grain)
+                "VALUES(?,'gen:示例 车型A 2026款','generation','示例 车型A 2026款','示例',?,1)", (rid, grain)
             ).lastrowid
             db.execute("INSERT INTO op2_period VALUES(?,1,?,?,?,'observed')", (sid, key, start, end))
             if grain == "day":
