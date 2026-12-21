@@ -268,7 +268,7 @@ SOP 从车型配置数据目录的 `rules/rules.sqlite3` 只读已发布的代�
 
 ## 订单预处理结果
 
-[订单预处理 v2.0 数据接口](order-preprocess-v2/README.md)用于下一阶段的隔离联调。当前部署仍使用下述七表格式，五个项目完成验证前不要替换输入库。
+[订单预处理数据接口](order-preprocess/README.md)用于下一阶段的隔离联调。当前部署仍使用下述七表格式，五个项目完成验证前不要替换输入库。
 
 开发版默认读取 `工作台数据/database/order-preprocess/order-preprocess.sqlite3`，发布版由启动器根据运行目录的 `databaseDirectory` 定位同一个输入库。数据处理端负责建库和更新，网页只读。独立运行子项目可用 `ORDER_PREPROCESS_DB` 指定路径，相对路径从共享订单目录上两级解析。不要将数据库、共享 Excel 或生成缓存放入发布包。
 

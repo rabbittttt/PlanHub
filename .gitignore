@@ -50,3 +50,8 @@ deploy/app-releases.local.json
 
 # Local audit reports and asset snapshots.
 /audit/
+
+# Keep local order handoff files beside the specification, outside audit/.
+/docs/order-preprocess/order-preprocess.zip
+/docs/order-preprocess/order-preprocess-prompt.txt
+/docs/order-preprocess/历史/

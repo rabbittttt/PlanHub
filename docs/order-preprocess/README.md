@@ -1,11 +1,11 @@
-# 订单预处理数据接口 v2.0（交接修订 3）
+# 订单预处理数据接口
 
 供内网预处理程序和五个网页项目共同实现。本文定义目标接口，当前网页读法仍见工作台部署手册。接入前先在隔离测试库联调，**不要把新库直接替换到旧网页环境**。
 
 ## 交付内容
 
-- [schema.sql](schema.sql) 是接口 v2.0 的 SQLite 建表脚本，列名、类型、主外键和索引以此为准。只由数据侧在空测试库初始化一次，最低 SQLite 3.37，要求支持 STRICT 表。可用 `..\.venv\Scripts\python.exe -c "print(__import__('sqlite3').sqlite_version)"` 核对实际运行库版本。
-- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐报表发布保护和离线只读验收。交接包只含 README.md、schema.sql、verify.py，放在同一目录即可运行。本次修订保持 schema.sql 和版本号不变。
+- [schema.sql](schema.sql) 是 SQLite 建表脚本，列名、类型、主外键和索引以此为准。只由数据侧在空测试库初始化一次，最低 SQLite 3.37，要求支持 STRICT 表。可用 `..\.venv\Scripts\python.exe -c "print(__import__('sqlite3').sqlite_version)"` 核对实际运行库版本。
+- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐报表发布保护和离线只读验收。交接包只含 README.md、schema.sql、verify.py，放在同一目录即可运行。
 
 ## 原始明细与结果输出
 
@@ -207,13 +207,13 @@ ORDER BY m.period_no,m.item_no;
 在工作台仓库根执行下列命令。接收方单独拿到本目录时，可用其项目 Python 直接运行 `verify.py`。无参数只创建内存库，指定路径只读且不创建文件。
 
 ```powershell
-..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess-v2/verify.py
-..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess-v2/verify.py --db staging/order-preprocess.sqlite3
-..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess-v2/verify.py --db staging/order-preprocess.sqlite3 --require-all
+..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess/verify.py
+..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess/verify.py --db staging/order-preprocess.sqlite3
+..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess/verify.py --db staging/order-preprocess.sqlite3 --require-all
 ```
 
 1. 模拟验收在同一个内存库先发布 1 份，再补齐其余 7 份，最终得到 8 份报表、15 行示例事实。覆盖日度退订口径、缺报表、同批同毫秒覆盖、保存时间和业务截止时间防倒退、回滚、NULL 与 0、比例越界、重复写入、外键和漏行。
 2. 内网使用同一个隔离测试库，每接入一份报表就用 `--db` 检查该库，8 份齐全后再加 `--require-all`。这两个参数仅用于离线验收。验收要求直接使用随附 schema.sql 初始化，脚本逐个核对标准对象定义（包括主键、外键、索引和触发器，忽略空白差异）、已发布目录、粒度、时间、条数及部分约束。属于离线检查，不能证明业务计算正确，禁止把全量验收塞进轮询。
 3. 使用同一批明细的 Excel 结果作为对照，可按现有配置分别生成。按主体、阶段、周期、指标逐项对账。数量、排名、档位顺序、空值位置须一致。比例按原始分子分母对比，旧表仅有舍入值时误差不超过其末位显示精度的一半。特别覆盖合并代际、跨年 ISO 周、零订单版本、缺日、近 28 天、H1 非零点、两类退订日期、金额单位和代际合计。
 4. 验证 auto 混合来源、sqlite 单库缺报表、excel 原有历史分册读取、库忙保留旧快照、发布期间读者看不到半批、单文件重写只更新对应版本。对同一数据和机器分别记录明细读取、聚合、写库提交、导出、首次读、无变化检查、单文件更新、看板完整生成的时间和库大小，区分冷/热缓存。
-5. 现有网页仍读旧七表。新读端先在隔离目录验证 v2，完成同批对账后再由使用者手动切换。不同结构的库不同时读写，不互相合并。不得在生产库直接执行样例建表脚本。
+5. 现有网页仍读旧七表。新读端先在隔离目录验证新接口，完成同批对账后再由使用者手动切换。不同结构的库不同时读写，不互相合并。不得在生产库直接执行样例建表脚本。
