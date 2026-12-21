@@ -6,9 +6,6 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sqlite3
-from unittest.mock import patch
-
-from detail_source import DetailBatch, load_detail, publish_report
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 NAMES = {kind: f"鸿蒙智行{label}.xlsx" for kind, label in (
@@ -95,7 +92,7 @@ def check_report(db, rid):
                      "fact_count FROM op2_report WHERE report_id=?", (rid,)).fetchone()
     require(row, f"找不到报表版本 {rid}")
     name, kind, revision, saved, cutoff, *expected = row
-    require(re.sub(r"_[0-9]{4}(?:-[0-9]{4})?(?=\.xlsx$)", "", name) == NAMES[kind], "文件名与类型不符")
+    require(name == NAMES[kind], "文件名与类型不符")
     require(re.fullmatch("[0-9a-f]{32}", revision), "版本号应为32位小写十六进制")
     require(timestamp(saved, True) >= timestamp(cutoff), "保存时间早于数据截止时间")
     family = "mix" if kind.endswith("_mix") else kind
@@ -117,6 +114,14 @@ def check_report(db, rid):
             bad = db.execute(f"SELECT 1 FROM op2_{table} JOIN op2_period USING(series_id,period_no) "
                              "WHERE series_id=? AND status<>'observed' LIMIT 1", (sid,)).fetchone()
             require(not bad, f"序列 {sid} 缺测或未上市周期不应有事实记录")
+            if table == "cancel_day":
+                bad_day = db.execute(
+                    "SELECT period_no FROM op2_cancel_day WHERE series_id=? AND "
+                    "(cancelled IS NULL OR small_cancel IS NULL OR order_cancel IS NULL "
+                    "OR cancelled <> small_cancel + order_cancel) LIMIT 1", (sid,)
+                ).fetchone()
+                if bad_day:
+                    raise ValueError(f"序列 {sid} 周期 {bad_day[0]} 日度退订总数或分项缺失或不符")
             counts[2] += n
         if family == "fee":
             for (prices,) in db.execute("SELECT prices_fen_json FROM op2_fee_rank "
@@ -139,25 +144,40 @@ def check(db, require_all=False):
     return len(rows), sum(check_report(db, rid)[2] for _, rid in rows)
 
 
+def publish_report(db, report_id: int):
+    """Call after check_report inside BEGIN IMMEDIATE. Caller commits or rolls back."""
+    if not db.in_transaction:
+        raise ValueError("需在写事务中发布")
+    cursor = db.execute("""
+        INSERT INTO op2_head(file_name, report_id)
+        SELECT r.file_name, r.report_id FROM op2_report AS r
+        WHERE r.report_id = :new_id
+          AND NOT EXISTS (
+            SELECT 1 FROM op2_current AS c
+            WHERE c.file_name = r.file_name AND c.data_as_of > r.data_as_of
+          )
+        ON CONFLICT(file_name) DO UPDATE SET report_id = excluded.report_id
+    """, {"new_id": report_id})
+    if cursor.rowcount != 1:
+        raise ValueError("报表不存在或数据截止时间倒退，停止本次发布")
+
+
 def daily_counts(row):
-    """Map normalized daily cancellation headers without counting a total as a component."""
-    order = row.get("当日大定退", row.get("当日大定退订"))
-    return row.get("当日退订数"), row.get("当日小订退"), order
+    """Read total and independently computed components, never deriving a missing count."""
+    small = row.get("当日小订后退订", row.get("当日小订退"))
+    order = row.get("当日大定后退订", row.get("当日大定退", row.get("当日大定退订")))
+    return row.get("当日退订数"), small, order
 
 
-def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
+def sample(db, kind, *, saved="2026-12-01 12:00:00.000"):
     """Small synthetic producer. The caller owns the transaction."""
     name = NAMES[kind]
-    year = 2026
-    if archive:
-        name = name[:-5] + "_2021-2025.xlsx"
-        year = 2025
-    day = f"{year}-12-01"
+    day = "2026-12-01"
     start = day + " 10:00:00"
     end = day + " 11:00:00"
     grain = {"launch": "hour", "cancel": "hour", "sku": "week", "funnel": "week",
              "fee": "month"}.get(kind, "day")
-    key = {"hour": day + " 10", "day": day, "week": f"{year}-W49", "month": day[:7]}[grain]
+    key = {"hour": day + " 10", "day": day, "week": "2026-W49", "month": day[:7]}[grain]
     if kind == "launch":
         key = "H1"
     expected = {"fee": 4, "sku": 2, "cancel": 4}.get(kind, 1)
@@ -190,7 +210,7 @@ def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
             ).lastrowid
             db.execute("INSERT INTO op2_period VALUES(?,1,?,?,?,'observed')", (sid, key, start, end))
             if grain == "day":
-                counts = daily_counts({"当日小订退": 3, "当日退订数": 10})
+                counts = daily_counts({"当日小订后退订": 3, "当日大定后退订": 7, "当日退订数": 10})
                 db.execute("INSERT INTO op2_cancel_day(series_id,period_no,cancelled,small_cancel,"
                            "order_cancel) VALUES(?,1,?,?,?)", (sid, *counts))
             else:
@@ -216,62 +236,39 @@ def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
     return rid
 
 
-def check_detail_switch():
-    cutoff = "2026-12-01 11:00:00"
-    good = DetailBatch([0], "ok", cutoff, True)
-
-    def unused():
-        raise AssertionError("读取了未选中的明细源")
-
-    def read(file, database, source=None):
-        return load_detail(read_file=file, read_database=database,
-                           source=source, required_as_of=cutoff)
-
-    with patch.dict("os.environ", {}, clear=True):
-        require(read(lambda: good, unused) == ("file", good), "过渡期默认文件失效")
-    with patch.dict("os.environ", {"ORDER_DETAIL_SOURCE": "database", "ORDER_SOURCE_MODE": "excel"}):
-        require(read(unused, lambda: good) == ("database", good), "明细库开关失效")
-        require(read(lambda: good, unused, "file") == ("file", good), "单次回切失效")
-        require(read(unused, lambda: good) == ("database", good), "单次选择污染环境")
-
-    def offline():
-        raise OSError("模拟明细库不可用")
-
-    for args, error in (
-        ((unused, unused, "auto"), ValueError),
-        ((unused, offline, "database"), OSError),
-        ((unused, lambda: DetailBatch([1], "old", "2026-12-01 10:59:59", True), "database"), ValueError),
-        ((lambda: DetailBatch([1], "partial", cutoff, False), unused, "file"), ValueError),
-    ):
-        try:
-            read(*args)
-        except error:
-            continue
-        raise ValueError("异常输入未停止发布")
-
-
 def smoke(db):
-    check_detail_switch()
     init(db)
     with db:
-        sample(db, "lock_mix", archive=True)
+        sample(db, "lock_mix")
     require(check(db) == (1, 1), "部分发布检查失败")
     try:
         check(db, True)
     except ValueError as exc:
-        require("8 份当期" in str(exc), "历史分册误作当期报表")
+        require("7 份当期" in str(exc), "缺失报表计数错误")
     else:
-        raise ValueError("缺少当期报表")
-    with db:
-        for kind in NAMES:
-            sample(db, kind)
-    require(check(db, True) == (9, 16), "全量模拟失败")
+        raise ValueError("缺少当期报表未被发现")
+    for kind in NAMES:
+        if kind != "lock_mix":
+            with db:
+                sample(db, kind)
+    require(check(db, True) == (8, 15), "单库全量模拟失败")
     require(db.execute("SELECT cancelled,small_cancel,order_cancel FROM op2_cancel_day").fetchone()
-            == (10, 3, None), "当日退订数应为总退，大定退未知")
-    require(daily_counts({"当日小订退": 3, "当日退订数": 10, "当日大定退": 7}) == (10, 3, 7),
-            "大定退与总退应独立读取")
+            == (10, 3, 7), "总退和两个分项应独立读取")
+    require(daily_counts({"当日小订退": 3, "当日退订数": 10}) == (10, 3, None),
+            "不可推算缺失的大定退")
     require(daily_counts({"当日退订数": 0, "当日大定退订": 0}) == (0, None, 0),
             "明确的零与缺失不可互换")
+    cancel_id = db.execute("SELECT report_id FROM op2_current WHERE file_name=?",
+                           (NAMES["cancel"],)).fetchone()[0]
+    for invalid in (8, None):
+        try:
+            with db:
+                db.execute("UPDATE op2_cancel_day SET order_cancel=?", (invalid,))
+                check_report(db, cancel_id)
+        except ValueError as exc:
+            require("日度退订" in str(exc), "日度退订校验异常")
+        else:
+            raise ValueError("日度退订缺失或不一致未被发现")
 
     def current():
         return dict(db.execute("SELECT file_name,revision FROM op2_current"))
