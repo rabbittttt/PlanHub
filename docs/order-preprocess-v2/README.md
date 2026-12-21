@@ -1,14 +1,57 @@
-# 订单预处理数据接口 v2.0
+# 订单预处理数据接口 v2.0（交接修订 2）
 
 供内网预处理程序和五个网页项目共同实现。本文定义目标接口，当前网页读法仍见工作台部署手册。接入前先在隔离测试库联调，**不要把新库直接替换到旧网页环境**。
 
 ## 交付内容
 
 - [schema.sql](schema.sql) 是接口 v2.0 的 SQLite 建表脚本，列名、类型、主外键和索引以此为准。只由数据侧在空测试库初始化一次，最低 SQLite 3.37，要求支持 STRICT 表。可用 `..\.venv\Scripts\python.exe -c "print(__import__('sqlite3').sqlite_version)"` 核对实际运行库版本。
-- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐文件发布和离线只读验收。三个文件放在同一目录即可独立交接，不需要工作台源码。
+- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐文件发布和离线只读验收。[detail_source.py](detail_source.py) 提供内网明细来源切换和发布保护的参考实现。四个文件放在同一目录即可独立交接，不需要工作台源码。本次修订保持 schema.sql 和版本号不变。
 - 保持一个输入库 `<数据根>/database/order-preprocess/order-preprocess.sqlite3`。开发版数据根为 `工作台数据`，部署版按 `databaseDirectory` 定位。独立运行可用 `ORDER_PREPROCESS_DB`，相对路径基于订单汇总目录的上两级。旧 Excel 在 `<数据根>/shared/订单汇总/`。
 - 数据侧直接从计算结果批量写库。需要 Excel 时从同一批内存结果另行导出。网页按业务字段查询，禁止在常规读库路径生成、解压或扫描中间 xlsx。库中不存 Excel 行列号、格式、公式、合并区域或图片。公式提供计算后的业务值，必要说明用业务字段表达。
 - 只覆盖下列 8 类及其历史分册。销量预测的销量汇总、车型配置的活动资料、SOP 计划、用户上传等继续走各自原有接口。门户不代查数据库。
+
+## 内网过渡期的明细开关
+
+三个操作分别控制。当前明细库刷新不稳定，**预处理默认用原有文件输入**。内网同事把参考函数接入现有预处理总入口和单报表入口后再启用。网页无需增加按钮。
+
+| 操作 | 开关 | 过渡安排 |
+|---|---|---|
+| 预处理读哪份原始明细 | `ORDER_DETAIL_SOURCE=file / database` | 未设置走 file，继续用原明细文件。明确指定 database 才读内网订单明细库。 |
+| 预处理写哪些结果 | 沿用数据侧的输出设置 | 现有生产输出保持不变。联调时同一份文件明细可以同时产出 Excel 和独立的 v2 测试库。日后也可用明细库生成 Excel。 |
+| 网页读哪些结果 | `ORDER_SOURCE_MODE=auto / sqlite / excel` | 继续按 §2.3 逐报表选择。此开关不控制明细来源。 |
+
+### 内网端如何接入
+
+1. 由现有启动器或定时任务设置 `ORDER_DETAIL_SOURCE`。可增加可选参数 `--detail-source`，取值仅限 file、database，缺省传 None。单次命令行参数优先于任务环境变量，再使用默认 file。空串、拼写错误、auto 均报错。切换在下一次启动任务时生效，不改变正在运行的任务。
+2. 复用原有文件发现、格式、去重与历史合并规则，文件根沿用数据侧已有配置（例如 `<数据根>/shared/原始销量/`）。不能把“订单汇总”中的报表当作原始明细。明细库连接和凭据留在内网配置，不与 `ORDER_PREPROCESS_DB` 共用。
+3. 两个读取器均返回 `DetailBatch(data, snapshot_id, data_as_of, complete)`。data 是按相同列和类型规范化的明细快照，snapshot_id 是不含凭据的文件清单或完成批次标识。仅在所需文件或表齐全、批次已完成、关键字段通过校验且读取期间未变化时设 complete=True。数据库能连接不代表刷新完成，文件修改时间、脚本当前时间都不能替代业务截止时间。截止时间应由数据侧的批次记录或导出清单验证。
+4. 每次运行在分发计算前只选一次当期来源，未选中来源不初始化连接、不访问文件。多个报表复用同一批规范化明细。历史分区按既有规则一次合并，已含历史的来源不可再追加同一期间。禁止单次运行中途混用两套当期输入。记录 run_id、所选模式、批次标识、截止时间、行数与耗时，不记录连接串、明细或个人信息。
+5. `required_as_of` 由内网任务按该业务日计划确定（北京时间），不能从当前读到的旧批次反推。读取失败、未完成或不达标时停止本轮，不覆盖 Excel 或 SQLite，不静默换源。核实文件已到齐后手动选 file 重跑。来源恢复后，先用同一业务截止时刻的两份输入在隔离目录对账，确认完整性、数量及关键口径一致后再选 database。无需修改网页配置。
+6. 为防重跑旧数据，写入的 data_as_of 取报表实际覆盖截止时间。同一文件即使 saved_at 更新，业务截止时间也不能倒退。库输出用 §2.2 的发布保护，Excel 输出在替换前核对上次成功发布清单。若任务暂时只更新 Excel 而结果库中已有同名旧报表，auto 仍会优先用库。此时应同步更新结果库，或在当期 Excel 齐全后显式切换网页至 excel 模式。
+
+以下代码放到内网预处理入口。两个 read 函数和调度截止时间均由内网程序提供，读函数必须延迟打开所选来源。verify.py 自测仅使用模拟数据，不提供真实连接。
+
+```python
+from detail_source import load_detail
+
+mode, snapshot = load_detail(
+    source=args.detail_source,  # 无参数时为 None
+    read_file=read_original_detail_files,
+    read_database=read_completed_detail_batch,
+    required_as_of=scheduled_cutoff,
+)
+# 共用 snapshot.data 计算各报表，输出选择与 mode 独立
+```
+
+接入后，在启动内网预处理任务前按需选择下列设置之一。PowerShell 赋值仅作用于当前进程及其子进程。需长期生效时写入该任务的启动配置。
+
+```powershell
+$env:ORDER_DETAIL_SOURCE = 'file'      # 过渡期间，或明细库异常后手动回切
+```
+
+```powershell
+$env:ORDER_DETAIL_SOURCE = 'database'  # 明细库刷新稳定、对账通过后
+```
 
 ## 1. 逻辑文件清单
 
@@ -33,7 +76,7 @@
 
 - `op2_contract` 必须返回单行 `(major,minor)=(2,0)`。判断版本不能依赖文件大小、修改时间或目录。未来破坏性改动升主版本，未知版本在明确兼容前停止刷新。
 - `op2_report` 一行代表一个不可变的结果版本。每次保存都插入新行，`report_id` 由库分配，`revision` 由默认值生成 32 位小写十六进制随机标识，禁止复用。`run_id` 只追溯任务，可跨文件相同，也可不同。即使同一任务覆盖同名文件也要换版本。
-- `saved_at` 是源结果保存时间，精确到毫秒，重传旧结果须保留原时间。`data_as_of` 是业务数据截止时刻，精确到秒。按每个文件的 `(saved_at, report_id)` 较大者发布，同毫秒以较大 ID 胜出。过期结果不得顶掉更新的版本。
+- `saved_at` 是源结果保存时间，精确到毫秒，重传旧结果须保留原时间。`data_as_of` 是业务数据截止时刻，精确到秒。先拒绝同名报表 data_as_of 倒退，再按每个文件的 `(saved_at, report_id)` 较大者发布，同毫秒以较大 ID 胜出。过期结果不得顶掉更新的版本。
 - `op2_head` 每个名字只有一个指向。网页只从视图 `op2_current` 发现版本，禁止从所有历史记录猜最新。保留旧版便于核查，保留期限由内网定，清理时不得删除当前或仍需追溯的版本。
 - `series_count / period_count / fact_count` 均由上游待写集合计算。分别是该文件的序列数、周期数、上表列出的业务事实行数合计。主体成员、字典、权益说明、版本目录不计入事实。不允许写完后用实写条数覆盖预期条数。缺失主体、空文件、漏写不能当成真实零。没有固定的工作表数、代际数或阶段数。
 
@@ -41,11 +84,16 @@
 
 1. 在写事务外完成明细清洗、聚合、覆盖期判定、单位换算及预期条数统计。一次解析明细，按需输出多个结果。若业务值和覆盖期均未变化，可直接保留上一版。
 2. 每个写连接先执行 `PRAGMA foreign_keys=ON`。单写入方，按逻辑文件执行 `BEGIN IMMEDIATE`。先插 `op2_report`，取新 ID，再写序列、成员、周期、字典和事实，按主键顺序分块 `executemany`，不要逐行提交。
-3. 核对来源完整性、字段单位、业务主键、账面总数与三项预期条数，可调用 `verify.check_report(db, report_id)` 做结构检查。确认所有依赖均已写完后，在同一事务执行以下语句，要求变更 1 行，再 `COMMIT`。任何异常都 `ROLLBACK` 整个文件，其他成功文件不受影响。禁止先清空目录或用 `REPLACE` 绕过旧版本保护。
+3. 核对来源完整性、字段单位、业务主键、账面总数与三项预期条数，可调用 `verify.check_report(db, report_id)` 做结构检查。确认所有依赖均已写完后，在同一写事务调用 `detail_source.publish_report(db, report_id)` 或执行以下等价语句。要求变更 1 行，0 行表示版本不存在或业务截止时间倒退。确认成功再 `COMMIT`。任何异常都 `ROLLBACK` 整个文件，其他成功文件不受影响。禁止先清空目录或用 `REPLACE` 绕过旧版本保护。
 
 ```sql
 INSERT INTO op2_head(file_name, report_id)
-SELECT file_name, report_id FROM op2_report WHERE report_id = :new_id
+SELECT r.file_name, r.report_id FROM op2_report AS r
+WHERE r.report_id = :new_id
+  AND NOT EXISTS (
+    SELECT 1 FROM op2_current AS c
+    WHERE c.file_name = r.file_name AND c.data_as_of > r.data_as_of
+  )
 ON CONFLICT(file_name) DO UPDATE SET report_id = excluded.report_id;
 ```
 
@@ -107,7 +155,19 @@ ON CONFLICT(file_name) DO UPDATE SET report_id = excluded.report_id;
 | op2_cancel_version | 对应 day 或 hour 的版本明细 | version 为原始版本名，cancel_rate 为该版本退订率，不复制所属周期总量 |
 | op2_cancel_option | all，分期选配退订 | dimension、label、sort_no 为维度、项目和顺序。small_orders、cancelled 为该项小订数和总退订数 |
 
-`small_share / conversion_rate / small_cancel_rate / order_cancel_rate / cancel_rate` 依次为原小订订单比例、小订转大定比例、小订后退订比例、大定后退订比例、总退订比例。各自使用数据侧原始口径。没有日度来源的批次只发布可用粒度，依赖日度的小订节奏显示缺数据，不得从分时按下单日倒推取消日。**内网须核实**旧列“当日退订数”是否专指大定退，只有确认后才能映射为 order_cancel。若实际为总退订数，写入 cancelled。不能确定时相关值留 NULL 并记录待核对项，不能据此发布需要大定退的看板。
+`small_share / conversion_rate / small_cancel_rate / order_cancel_rate / cancel_rate` 依次为原小订订单比例、小订转大定比例、小订后退订比例、大定后退订比例、总退订比例。各自使用数据侧原始口径。没有日度来源的批次只发布可用粒度，依赖日度的小订节奏显示缺数据，不得从分时按下单日倒推取消日。
+
+**已确认“当日退订数”就是当日总退订数。** 新库、旧库和 Excel 的适配都遵循同一口径。
+
+| 日度来源 | 写入字段 | 规则 |
+|---|---|---|
+| 当日退订数 | cancelled | 已包含小订退，计算总计直接取此值，不能再叠加小订退 |
+| 当日小订退 | small_cancel | 单列的小订退订量 |
+| 当日大定退、当日大定退订或明细中可核实的大定退 | order_cancel | 无独立依据时为 NULL，不以总数代替，不按退订率推算 |
+
+例如总退 10 单、小订退 3 单，日度总量为 10 单。只有确认同一范围下小订退与大定退互斥且涵盖全部退订时，才可以推得大定退 7 单。缺少这个前提时保留未知，不补 0，图表不得把总量与分项堆叠。累计字段需分别核对原始口径。
+
+旧订单分析的日度列映射和堆叠图存在重复计算风险。新读端与旧 Excel 兼容路径都需通过这个样例才能切换。
 
 ### 4.3 首销期订单节奏
 
@@ -188,7 +248,7 @@ ORDER BY m.period_no,m.item_no;
 ..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess-v2/verify.py --db staging/order-preprocess.sqlite3 --require-all
 ```
 
-1. 模拟验收应得到 9 份已发布结果（8 当期和 1 历史）、16 行示例事实。覆盖部分发布、同批同毫秒覆盖、过期结果拦截、回滚、NULL 与 0、比例越界、重复写入、外键和漏行。
+1. 模拟验收应得到 9 份已发布结果（8 当期和 1 历史）、16 行示例事实。覆盖明细开关、旧批次/未完成输入拦截、当日退订数映射、部分发布、同批同毫秒覆盖、保存时间和业务截止时间防倒退、回滚、NULL 与 0、比例越界、重复写入、外键和漏行。
 2. 内网按同一批明细并行产出测试库与 Excel。先验单份，再用 `--require-all` 验 8 份当期。验收要求直接使用随附 schema.sql 初始化，脚本逐个核对标准对象定义（包括主键、外键、索引和触发器，忽略空白差异）、已发布目录、粒度、时间、条数及部分约束。属于离线检查，不能证明业务计算正确，禁止把全量验收塞进轮询。
 3. 按主体、阶段、周期、指标逐项对账。数量、排名、档位顺序、空值位置须一致。比例按原始分子分母对比，旧表仅有舍入值时误差不超过其末位显示精度的一半。特别覆盖合并代际、跨年 ISO 周、零订单版本、缺日、近 28 天、H1 非零点、两类退订日期、金额单位和代际合计。
 4. 验证 auto 混合来源、严格模式、历史补缺、库忙保留旧快照、发布期间读者看不到半批、单文件重写只更新对应版本。对同一数据和机器分别记录明细读取、聚合、写库提交、导出、首次读、无变化检查、单文件更新、看板完整生成的时间和库大小，区分冷/热缓存。

@@ -6,6 +6,9 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sqlite3
+from unittest.mock import patch
+
+from detail_source import DetailBatch, load_detail, publish_report
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 NAMES = {kind: f"鸿蒙智行{label}.xlsx" for kind, label in (
@@ -25,9 +28,6 @@ FAMILIES = {
     "fee": {"month all": ("fee_volume", "fee_rate", "fee_amount", "fee_rank")},
 }
 FACTS = sorted({t for family in FAMILIES.values() for tables in family.values() for t in tables})
-PUBLISH = """INSERT INTO op2_head(file_name,report_id)
-             SELECT file_name,report_id FROM op2_report WHERE report_id=?
-             ON CONFLICT(file_name) DO UPDATE SET report_id=excluded.report_id"""
 
 
 def require(ok, message):
@@ -139,6 +139,12 @@ def check(db, require_all=False):
     return len(rows), sum(check_report(db, rid)[2] for _, rid in rows)
 
 
+def daily_counts(row):
+    """Map normalized daily cancellation headers without counting a total as a component."""
+    order = row.get("当日大定退", row.get("当日大定退订"))
+    return row.get("当日退订数"), row.get("当日小订退"), order
+
+
 def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
     """Small synthetic producer. The caller owns the transaction."""
     name = NAMES[kind]
@@ -184,7 +190,9 @@ def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
             ).lastrowid
             db.execute("INSERT INTO op2_period VALUES(?,1,?,?,?,'observed')", (sid, key, start, end))
             if grain == "day":
-                add("INSERT INTO op2_cancel_day(series_id,period_no,small_cancel) VALUES(?,1,3)")
+                counts = daily_counts({"当日小订退": 3, "当日退订数": 10})
+                db.execute("INSERT INTO op2_cancel_day(series_id,period_no,cancelled,small_cancel,"
+                           "order_cancel) VALUES(?,1,?,?,?)", (sid, *counts))
             else:
                 add("INSERT INTO op2_cancel_option VALUES(?,1,'版本','示例版',1,10,1,0.1,0,0.1)")
     elif kind == "launch":
@@ -204,11 +212,46 @@ def sample(db, kind, *, archive=False, saved="2026-12-01 12:00:00.000"):
         add("INSERT INTO op2_fee_amount VALUES(?,1,'',0,5000.0,3500.0)")
         add("INSERT INTO op2_fee_rank VALUES(?,1,1,'paid',1,'示例项',0.3,'[300000,500000]')")
     check_report(db, rid)
-    db.execute(PUBLISH, (rid,))
+    publish_report(db, rid)
     return rid
 
 
+def check_detail_switch():
+    cutoff = "2026-12-01 11:00:00"
+    good = DetailBatch([0], "ok", cutoff, True)
+
+    def unused():
+        raise AssertionError("读取了未选中的明细源")
+
+    def read(file, database, source=None):
+        return load_detail(read_file=file, read_database=database,
+                           source=source, required_as_of=cutoff)
+
+    with patch.dict("os.environ", {}, clear=True):
+        require(read(lambda: good, unused) == ("file", good), "过渡期默认文件失效")
+    with patch.dict("os.environ", {"ORDER_DETAIL_SOURCE": "database", "ORDER_SOURCE_MODE": "excel"}):
+        require(read(unused, lambda: good) == ("database", good), "明细库开关失效")
+        require(read(lambda: good, unused, "file") == ("file", good), "单次回切失效")
+        require(read(unused, lambda: good) == ("database", good), "单次选择污染环境")
+
+    def offline():
+        raise OSError("模拟明细库不可用")
+
+    for args, error in (
+        ((unused, unused, "auto"), ValueError),
+        ((unused, offline, "database"), OSError),
+        ((unused, lambda: DetailBatch([1], "old", "2026-12-01 10:59:59", True), "database"), ValueError),
+        ((lambda: DetailBatch([1], "partial", cutoff, False), unused, "file"), ValueError),
+    ):
+        try:
+            read(*args)
+        except error:
+            continue
+        raise ValueError("异常输入未停止发布")
+
+
 def smoke(db):
+    check_detail_switch()
     init(db)
     with db:
         sample(db, "lock_mix", archive=True)
@@ -223,6 +266,12 @@ def smoke(db):
         for kind in NAMES:
             sample(db, kind)
     require(check(db, True) == (9, 16), "全量模拟失败")
+    require(db.execute("SELECT cancelled,small_cancel,order_cancel FROM op2_cancel_day").fetchone()
+            == (10, 3, None), "当日退订数应为总退，大定退未知")
+    require(daily_counts({"当日小订退": 3, "当日退订数": 10, "当日大定退": 7}) == (10, 3, 7),
+            "大定退与总退应独立读取")
+    require(daily_counts({"当日退订数": 0, "当日大定退订": 0}) == (0, None, 0),
+            "明确的零与缺失不可互换")
 
     def current():
         return dict(db.execute("SELECT file_name,revision FROM op2_current"))
@@ -236,6 +285,18 @@ def smoke(db):
     sample(db, "lock_mix", saved="2026-12-01 12:00:00.001")
     db.rollback()
     require(current() == second, "发布中断未回滚")
+    try:
+        with db:
+            stale = db.execute(
+                "INSERT INTO op2_report(file_name,kind,run_id,saved_at,data_as_of,series_count,"
+                "period_count,fact_count) VALUES(?,'lock_mix','late','2026-12-01 12:30:00.000',"
+                "'2026-12-01 10:00:00',1,1,1)", (NAMES["lock_mix"],)
+            ).lastrowid
+            publish_report(db, stale)
+    except ValueError as exc:
+        require("截止时间倒退" in str(exc), "日期回退拦截原因异常")
+    else:
+        raise ValueError("较晚生成的旧数据覆盖了新版")
     try:
         with db:
             sample(db, "lock_mix", saved="2026-12-01 11:59:00.000")
