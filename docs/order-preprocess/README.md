@@ -2,10 +2,12 @@
 
 供内网预处理程序和五个网页项目共同实现。本文定义目标接口，当前网页读法仍见工作台部署手册。接入前先在隔离测试库联调，**不要把新库直接替换到旧网页环境**。
 
-## 交付内容
+## 通过 Git 同步
+
+内外网以计划工作台仓库的 `docs/order-preprocess/` 为准。更新后直接使用同一提交中的规范、建表脚本、验收脚本和[内网 AI 提示词](order-preprocess-prompt.txt)。后续修订直接提交到本目录，无需另行打包。
 
 - [schema.sql](schema.sql) 是 SQLite 建表脚本，列名、类型、主外键和索引以此为准。只由数据侧在空测试库初始化一次，最低 SQLite 3.37，要求支持 STRICT 表。可用 `..\.venv\Scripts\python.exe -c "print(__import__('sqlite3').sqlite_version)"` 核对实际运行库版本。
-- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐报表发布保护和离线只读验收。交接包只含 README.md、schema.sql、verify.py，放在同一目录即可运行。
+- [verify.py](verify.py) 用 Python 标准库提供 8 类模拟写入、逐报表发布保护和离线只读验收。运行时从脚本所在目录读取建表脚本。
 
 ## 原始明细与结果输出
 
@@ -254,7 +256,7 @@ ORDER BY m.period_no,m.item_no;
 
 ## 6. 验收与切换
 
-在工作台仓库根执行下列命令。接收方单独拿到本目录时，可用其项目 Python 直接运行 `verify.py`。无参数只创建内存库，指定路径只读且不创建文件。
+在计划工作台仓库根目录执行下列命令。无参数只创建内存库，指定路径只读且不创建文件。
 
 ```powershell
 ..\.venv\Scripts\python.exe -B -X utf8 docs/order-preprocess/verify.py
