@@ -6,6 +6,8 @@ import os from 'node:os';
 import http from 'node:http';
 import {loadAppIntegrations} from '../scripts/app-integrations.mjs';
 import {createServer} from '../scripts/dev-server.mjs';
+import {reportAssetIssue} from '../scripts/proxy-request.mjs';
+import {format} from 'node:util';
 import {prepareStaticApp} from '../scripts/prepare-apps.mjs';
 import {orderedApps,validateConfig} from '../portal/js/config.js';
 
@@ -29,6 +31,34 @@ async function fixture(t){
   return {base,root,release,config};
 }
 async function listen(t,server){await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));return 'http://127.0.0.1:'+server.address().port;}
+
+test('asset failures report only the application, type and status without rewriting responses',async t=>{
+  const logs=[];
+  t.mock.method(console,'warn',(...args)=>logs.push(format(...args)));
+  const target=await listen(t,http.createServer((req,res)=>{
+    const bad=req.url.includes('bad.css');
+    res.writeHead(bad||req.url.endsWith('good.js')?200:404,{'Content-Type':bad?'text/plain; charset=utf-8':'text/javascript'});
+    res.end('unchanged');
+  }));
+  const f=await fixture(t);
+  const applications=await loadAppIntegrations(f.root);
+  applications.example={type:'proxy',target,stripPrefix:true,rootRoutes:[]};
+  const origin=await listen(t,createServer({root:f.root,applications}));
+  const wrong=await fetch(origin+'/example/bad.css?account=private');
+  assert.equal(wrong.headers.get('content-type'),'text/plain; charset=utf-8');
+  assert.equal(await wrong.text(),'unchanged');
+  for(const route of ['/example/good.js','/example/private.png','/example/api/private','/forecast/missing.js']){
+    await (await fetch(origin+route)).text();
+  }
+  reportAssetIssue({method:'GET',url:'/hima-apps/private/id/token?account=private',
+    headers:{'sec-fetch-dest':'script',referer:'private'}},'gateway',403,'text/plain');
+  assert.deepEqual(logs,[
+    '[asset] app=example kind=style status=200 reason=mime type=text/plain',
+    '[asset] app=example kind=image status=404 reason=http type=text/javascript',
+    '[asset] app=forecast kind=script status=404 reason=http type=text/plain',
+    '[asset] app=gateway kind=script status=403 reason=http type=text/plain'
+  ]);
+});
 
 test('relative mounts survive a complete workspace move and expose only release assets',async t=>{
   const f=await fixture(t);

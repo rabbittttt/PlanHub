@@ -1,7 +1,7 @@
 // Portal-owned loopback preview bridge. The authenticated portal stays intact.
 import http from 'node:http';
 import {timingSafeEqual} from 'node:crypto';
-import {headersWithoutHop,forwardRequest} from './proxy-request.mjs';
+import {headersWithoutHop,forwardRequest,reportAssetIssue} from './proxy-request.mjs';
 import {validateHimaPreview} from './hima-preview.mjs';
 
 export const LOCAL_PREVIEW_PORT=4173;
@@ -90,6 +90,7 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
   const server=http.createServer(windows?{maxHeaderSize:98304}:{},async (request,response)=>{
     const send=(status,message)=>{
       if(response.headersSent){response.destroy();return;}
+      reportAssetIssue(request,'gateway',status,'text/plain');
       response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
       response.end(request.method==='HEAD'?undefined:message);
     };

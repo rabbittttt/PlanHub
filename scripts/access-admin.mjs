@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHmac,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {mkdir, open, rename, unlink} from 'node:fs/promises';
 import {compileAppAccess, isAccount} from './app-access.mjs';
@@ -18,10 +18,22 @@ export function vehicleHeaders(access, secret) {
 // The existing proxy strips client-supplied X-PlanHub-* headers. Send the
 // forecast-specific credential only for authenticated administrators.
 export function forecastHeaders(access, secret) {
-  return ({portalActor}) => portalActor && access?.canManage?.(portalActor) ? {
-    'x-planhub-forecast-key':secret,
-    'x-planhub-forecast-admin':portalActor
-  } : {};
+  return ({portalActor}) => {
+    if(!portalActor)return {};
+    const headers={};
+    // Browser storage must survive a HIMA session change, but not an account
+    // switch. No employee name or session key goes into the page. The local
+    // debug launcher has a single user and a new secret on every start.
+    if(portalActor!=='local-debug'){
+      headers['x-planhub-forecast-storage']=createHmac('sha256',secret)
+        .update('forecast/browser-storage/v1:').update(portalActor.toLowerCase()).digest('hex');
+    }
+    if(access?.canManage?.(portalActor)){
+      headers['x-planhub-forecast-key']=secret;
+      headers['x-planhub-forecast-admin']=portalActor;
+    }
+    return headers;
+  };
 }
 
 // One portal owns the runtime. Replace the file first, then publish the new policy.

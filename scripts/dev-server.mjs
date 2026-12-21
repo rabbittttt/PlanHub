@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {loadAppIntegrations, publicFile, STATIC_MIME_TYPES} from './app-integrations.mjs';
-import {proxyRequest,frameTiming} from './proxy-request.mjs';
+import {proxyRequest,frameTiming,reportAssetIssue} from './proxy-request.mjs';
 import {handlePortalControl} from './portal-instance.mjs';
 import {readServicePorts} from './service-ports.mjs';
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,7 +63,9 @@ export function createRequestHandler({
   if (sopProxy && (!Number.isInteger(sopProxy.port) || sopProxy.port < 1 || sopProxy.port > 65535 || typeof sopProxy.secret !== 'string' || sopProxy.secret.length < 32 || !['string','function'].includes(typeof sopProxy.user) || (typeof sopProxy.user === 'string' && /[\r\n]/.test(sopProxy.user)))) throw new Error('Invalid local SOP preview configuration');
   return async (request, response) => {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    let assetOwner = 'planhub';
     const send = (status, message, extra = {}) => {
+      if(status>=400)reportAssetIssue(request,assetOwner,status,extra['Content-Type']??'text/plain');
       const body = Buffer.from(message);
       const timing = frameTiming(request, status);
       if (timing) headers['Server-Timing'] = timing;
@@ -98,6 +100,7 @@ export function createRequestHandler({
     const mount = configured?.type === 'static' ? configured : null;
     const isSop = sopProxy && parts[0] === 'sop';
     const appId = proxyEntry?.[0] ?? (isSop || mount ? parts[0] : null);
+    if(appId)assetOwner=appId;
     if (appAccess && appId) {
       if (!appAccess.allows(request.portalActor, appId)) {
         request.resume();
@@ -119,7 +122,7 @@ export function createRequestHandler({
       if (response.destroyed) return;
       if (pathname === '/' + id) return send(308, 'Redirecting', {Location: directoryLocation()});
       const upstreamPath = parts[0] === id && app.stripPrefix ? request.url.slice(id.length + 1) : request.url;
-      proxyRequest(request, response, app, upstreamPath, send);
+      proxyRequest(request, response, app, upstreamPath, send, id);
       return;
     }
     if (isSop) {
@@ -131,7 +134,7 @@ export function createRequestHandler({
         'x-sop-proxy-key': sopProxy.secret,
         'x-sop-admin': appAccess?.canManage?.(request.portalActor) ? '1' : '0',
         'x-sop-user': typeof sopProxy.user === 'function' ? sopProxy.user(request) : sopProxy.user
-      })},request.url,send);
+      })},request.url,send,'sop');
       return;
     }
     if (!['GET', 'HEAD'].includes(request.method)) return send(405, 'Method not allowed', { Allow: 'GET, HEAD' });
