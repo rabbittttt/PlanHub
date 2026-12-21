@@ -61,10 +61,12 @@ test('preview serves portal and explicit static mounts, including correct HEAD a
   assert.equal(head.body, '');
   assert.equal(Number(head.headers['content-length']), Buffer.byteLength('<title>reports</title>'));
   const escaped = await request(port, '/j%73?view=a%20b');
-  assert.equal(escaped.headers.location, '/j%73/?view=a%20b');
+  assert.equal(escaped.headers.location, './j%73/?view=a%20b');
   const redirect = await request(port, '/reports?view=all');
   assert.equal(redirect.status, 308);
-  assert.equal(redirect.headers.location, '/reports/?view=all');
+  const outer = 'https://portal.test/hima-apps/session/reports';
+  assert.equal(new URL(redirect.headers.location, outer + '?view=all').href, outer + '/?view=all');
+  assert.equal(new URL(redirect.headers.location, 'https://portal.test/reports').pathname, '/reports/');
   assert.equal((await request(port, '/', 'POST')).status, 405);
 });
 

@@ -70,7 +70,7 @@ test('relative mounts survive a complete workspace move and expose only release 
   const page=await fetch(origin+'/forecast/');assert.equal(page.status,200);assert.equal(await page.text(),'<script src="forecast_assets/chunk.js"></script>');
   assert.equal((await fetch(origin+'/forecast/',{method:'HEAD'})).status,200);
   assert.equal(await (await fetch(origin+'/forecast/forecast_assets/chunk.js')).text(),'window.unchanged=true;');
-  assert.equal((await fetch(origin+'/forecast?x=1',{redirect:'manual'})).headers.get('location'),'/forecast/?x=1');
+  assert.equal((await fetch(origin+'/forecast?x=1',{redirect:'manual'})).headers.get('location'),'./forecast/?x=1');
   for(const url of ['/forecast/secret.json','/forecast/warehouse.db','/inventory/','/api/unknown'])assert.equal((await fetch(origin+url)).status,404,url);
   try{await symlink(path.join(newWorkspace,'forecast/output_file/secret.json'),path.join(newWorkspace,'forecast/output_file/forecast_assets/leak.json'));}
   catch(error){if(!['EPERM','EACCES'].includes(error.code))throw error;return;}

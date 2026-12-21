@@ -82,8 +82,10 @@ export function createRequestHandler({
     let parsed;
     try { parsed = parseRequestPath(request.url); } catch { return send(400, 'Invalid or private request path'); }
     const { pathname, parts } = parsed;
-    // Preserve escaped path characters and the original query when adding the slash.
-    const directoryLocation = () => request.url.replace(/^[^?]*/, rawPath => rawPath + '/');
+    // Redirect relative to the browser URL, which may have an extra gateway
+    // prefix. Keep the escaped last segment and the query byte-for-byte.
+    const directoryLocation = () => request.url.replace(/^[^?]*/, rawPath =>
+      './' + rawPath.slice(rawPath.lastIndexOf('/') + 1) + '/');
     if (pathname === '/api/planhub/access') {
       if (appAccess?.manage) return appAccess.manage(request, response);
       request.resume();
