@@ -57,3 +57,5 @@ deploy/app-releases.local.json
 
 # Local offline guides contain live business screenshots.
 /docs/网页操作指导/*.html
+/docs/网页操作指导/*使用指导书.md
+/docs/网页操作指导/网页版/*.html
