@@ -54,3 +54,6 @@ deploy/app-releases.local.json
 # Keep legacy local archives out of the shared order interface docs.
 /docs/order-preprocess/*.zip
 /docs/order-preprocess/历史/
+
+# Local offline guides contain live business screenshots.
+/docs/网页操作指导/*.html
