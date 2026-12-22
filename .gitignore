@@ -56,6 +56,6 @@ deploy/app-releases.local.json
 /docs/order-preprocess/历史/
 
 # Local offline guides contain live business screenshots.
-/docs/网页操作指导/*.html
-/docs/网页操作指导/*使用指导书.md
-/docs/网页操作指导/网页版/*.html
+/docs/UserGuides/*.html
+/docs/UserGuides/*使用指导书.md
+/docs/UserGuides/网页版/*.html
