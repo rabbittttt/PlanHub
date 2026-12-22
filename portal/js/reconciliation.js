@@ -51,10 +51,17 @@ export function createReconciliationPanel(panel, sop, onDenied) {
   const toggle = find('[aria-expanded]');
   const retry = find('.reconciliation-retry');
   let request, rows = [], expanded = false, loadedAccount = null;
-  let loadingAccount = null, lastRead = '';
+  let loadingAccount = null, lastRead = '', nextRefresh;
+
+  function schedule() {
+    clearTimeout(nextRefresh);
+    nextRefresh = setTimeout(() => {
+      if (!document.hidden && panel.isConnected && !panel.closest('[hidden]')) void refresh();
+    }, 15000);
+  }
 
   function setStatus(text, tone = 'neutral') {
-    status.textContent = text;
+    if (status.textContent !== text) status.textContent = text;
     if (text) status.dataset.tone = tone;
     else delete status.dataset.tone;
     status.classList.toggle('has-issues', tone === 'warn');
@@ -108,12 +115,14 @@ export function createReconciliationPanel(panel, sop, onDenied) {
   }
 
   function hide() {
+    clearTimeout(nextRefresh);
     request?.abort();
     request = null;
     clearDisplay();
   }
 
   async function refresh() {
+    clearTimeout(nextRefresh);
     const identity = window.planHubFrameAccount.current;
     const accountKey = identity ? JSON.stringify(identity) : null;
     if (request && accountKey === loadingAccount) return;
@@ -145,7 +154,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
         mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
         headers: { 'Sop-Frame-Identity': encodeURIComponent(JSON.stringify(identity)) }
       };
-      const response = await fetch(sop.url + 'api/reconcile/weekly/latest', options);
+      const response = await fetch(sop.url + 'api/reconcile/weekly/latest?home=1', options);
       if (request !== controller) return;
       if (onDenied && (response.status === 401 || response.status === 403)) {
         clearDisplay();
@@ -204,6 +213,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
       if (request === controller) {
         request = null;
         loadingAccount = null;
+        schedule();
       }
     }
   }

@@ -628,6 +628,33 @@ class AppNavigationTests(unittest.TestCase):
         self.assertTrue(toggle.is_hidden())
         self.assertTrue(panel.locator('.reconciliation-link').is_hidden())
 
+    def test_home_reconciliation_weekly_refresh_and_navigation(self):
+        path = self.register_reconciliation()
+        risks = [{"category": "risk", "severity": "error", "title": "其他风险", "detail": "原始核对项"}]
+        self.json_responses[path] = {"week_of": "2026-11-20", "months": ["2026-11"],
+                                     "result": {"groups": [], "issues": risks}}
+        self.page.clock.install()
+        self.page.reload()
+        panel = self.page.locator('#reconciliation-panel')
+        panel.get_by_text('其他风险', exact=True).wait_for()
+        risks.insert(0, {"category":"risk", "severity":"error", "title":"智界 · SOP计划",
+                         "detail":"智界计划代表本周未维护"})
+        self.page.clock.fast_forward(15100)
+        panel.get_by_text('智界计划代表本周未维护').wait_for()
+        self.assertEqual(panel.locator('strong').first.inner_text(), '智界 · SOP计划')
+        for width in (1440, 390):
+            self.page.set_viewport_size({"width":width,"height":850})
+            self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        risks.pop(0)
+        self.page.clock.fast_forward(15100)
+        panel.get_by_text('智界计划代表本周未维护').wait_for(state='detached')
+        self.assertIn('其他风险', panel.inner_text())
+        self.page.evaluate("location.hash='/app/alpha'")
+        panel.wait_for(state='hidden')
+        reads = self.counts['GET', path]
+        self.page.clock.fast_forward(31000)
+        self.assertEqual(self.counts['GET', path], reads)
+
     def test_home_reconciliation_distinguishes_empty_and_failed_results(self):
         detail = self.register_reconciliation()
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {'groups': [], 'issues': []}}
@@ -680,7 +707,7 @@ class AppNavigationTests(unittest.TestCase):
         self.assertRegex(panel.inner_text(), r'\d\d:\d\d 读取的结果')
         self.status[detail] = 200
         self.json_responses[detail]['result']['issues'] = [{}]
-        with self.page.expect_response(lambda r: r.url.endswith(detail)):
+        with self.page.expect_response(lambda r: r.url.endswith(detail + '?home=1')):
             panel.get_by_role('button', name='重试').click()
         panel.get_by_role('button', name='重试').wait_for()
         self.assertIn('更新失败', panel.inner_text())
@@ -718,7 +745,7 @@ class AppNavigationTests(unittest.TestCase):
         self.assertNotIn('读取的结果', panel.inner_text())
         self.status[detail] = 200
         gate = self.delays['GET', detail] = threading.Event()
-        with self.page.expect_request(lambda request: request.url.endswith(detail)):
+        with self.page.expect_request(lambda request: request.url.endswith(detail + '?home=1')):
             self.page.evaluate(send, 'account-c')
         self.page.evaluate(send, '')
         panel.get_by_text('等待门户账号', exact=False).wait_for()
@@ -929,7 +956,7 @@ class AppNavigationTests(unittest.TestCase):
         # Home may change independently of all business grants.
         platform.update(accessScope='with-home', canAccessHome=True)
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        with page.expect_request('**' + reconcile):
+        with page.expect_request(lambda r: r.url.endswith(reconcile + '?home=1')):
             page.locator('#home-link').click()
         page.wait_for_selector('#home-apps a')
         page.wait_for_selector('#order-brief-frame', state='attached')
