@@ -1,36 +1,46 @@
 // Relay an opaque selection only between the registered order app and its home card.
-export function createOrderBrief(panel, app, timeout, activeFrame) {
+export function createOrderBrief(panel, app, {timeout, activeFrame, documentStatus, onDenied}) {
   const status = panel.querySelector('.brief-state');
   const retry = status.querySelector('button');
   let frame, timer, pending, home = false;
 
-  function fail() {
+  function fail(code) {
     clearTimeout(timer);
     frame?.remove();
     frame = null;
     status.hidden = false;
-    status.querySelector('span').textContent = '暂时无法加载';
+    const denied = code === 401 || code === 403;
+    status.querySelector('span').textContent = denied ? '暂无访问权限' : '暂时无法加载';
     retry.hidden = false;
+    if (denied) onDenied?.(app);
   }
 
   function load() {
     panel.hidden = false;
     retry.hidden = true;
     status.querySelector('span').textContent = '正在加载…';
-    frame = document.createElement('iframe');
-    frame.id = 'order-brief-frame';
-    frame.title = '经营摘要';
-    frame.className = 'loading';
-    frame.src = app.url;
-    frame.addEventListener('error', fail, { once: true });
+    const node = document.createElement('iframe');
+    frame = node;
+    node.id = 'order-brief-frame';
+    node.title = '经营摘要';
+    node.className = 'loading';
+    node.referrerPolicy = 'same-origin';
+    node.addEventListener('load', () => {
+      if (frame !== node) return;
+      const code = documentStatus({node, app});
+      // A successful document must still signal readiness via order-brief:size.
+      if (code === null || code >= 400) fail(code);
+    });
+    node.addEventListener('error', () => { if (frame === node) fail(); }, {once:true});
+    node.src = app.url;
     timer = setTimeout(fail, timeout);
-    panel.append(frame);
+    panel.append(node);
   }
 
   function receive(event) {
-    if (event.origin !== location.origin || !frame || !event.source) return;
+    if (event.origin !== location.origin || !event.source) return;
     const { type, height } = event.data || {};
-    if (event.source === frame.contentWindow) {
+    if (event.source === frame?.contentWindow) {
       if (type === 'order-brief:size' && Number.isFinite(height) && height > 0) {
         clearTimeout(timer);
         frame.height = String(Math.min(Math.ceil(height), 4096));
@@ -65,6 +75,8 @@ export function createOrderBrief(panel, app, timeout, activeFrame) {
     },
     dispose() {
       clearTimeout(timer);
+      frame = pending = null;
+      retry.removeEventListener('click', load);
       window.removeEventListener('message', receive);
     }
   };

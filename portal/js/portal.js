@@ -1,4 +1,4 @@
-import { validateConfig, routeFromHash, orderedApps } from './config.js?v=home-access';
+import { validateConfig, routeFromHash, orderedApps } from './config.js';
 import { createReconciliationPanel } from './reconciliation.js';
 import { createAccessAdmin } from './access-admin.js';
 import { createOrderBrief } from './order-brief.js';
@@ -29,7 +29,7 @@ const paths = {
 };
 function icon(name) {
   const host = document.createElement('span');
-  host.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
+  host.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${Object.hasOwn(paths, name) ? paths[name] : paths.grid}</svg>`;
   return host.firstElementChild;
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.replaceChildren(icon(el.dataset.icon)));
@@ -84,7 +84,7 @@ window.addEventListener('planhub-account-change', () => {
     if (account) void refreshRegistry();
     else {
       if (hima) void bindHima(null).catch(() => {});
-      $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+      $('boot-state').replaceChildren(element('h1', '', '已退出登录'));
     }
     return;
   }
@@ -199,7 +199,7 @@ navBackdrop.addEventListener('click', () => {
 });
 
 sidebar.addEventListener('click', event => {
-  if (mobileMedia.matches && shell.classList.contains('nav-open') && event.target.closest('.nav-item, .brand')) {
+  if (mobileMedia.matches && shell.classList.contains('nav-open') && event.target.closest('.nav-item, .brand[href]')) {
     setNavigationOpen(false);
     persistSidebar(false);
   }
@@ -243,8 +243,13 @@ document.addEventListener('keydown', event => {
 
 function setHomeAccess(allowed) {
   $('home-link').hidden = !allowed;
-  if (allowed) brand.href = '#/home';
-  else brand.removeAttribute('href');
+  if (allowed) {
+    brand.href = '#/home';
+    brand.setAttribute('aria-label', config.platform.name);
+  } else {
+    brand.removeAttribute('href');
+    brand.removeAttribute('aria-label');
+  }
 }
 
 function renderNavigation() {
@@ -274,7 +279,9 @@ function initializeHome() {
   $('workbench-calendar').hidden = scoped && !order;
   if (!scoped || sop) reconciliation = createReconciliationPanel($('reconciliation-panel'), sop, denied);
   if (order?.status === 'ready') {
-    brief = createOrderBrief($('order-brief'), order, config.platform.loadTimeoutMs, () => activeFrame);
+    brief = createOrderBrief($('order-brief'), order, {
+      timeout: config.platform.loadTimeoutMs, activeFrame: () => activeFrame, documentStatus, onDenied: denied
+    });
   }
   if (!scoped || order) calendar = createOrderCalendar($('workbench-calendar'), order, denied);
   document.querySelector('.home-directory').hidden = scoped && config.apps.length === 0;
@@ -317,8 +324,9 @@ function frameIsValid(entry) {
   }
 }
 // A successful HEAD cannot establish the status of the document that actually loaded.
-function documentStatus(frame) {
-  const navigation = frame.contentWindow.performance.getEntriesByType('navigation')[0];
+function documentStatus(entry) {
+  if (!frameIsValid(entry)) return null;
+  const navigation = entry.node.contentWindow.performance.getEntriesByType('navigation')[0];
   if (navigation?.responseStatus) return navigation.responseStatus;
   const first = navigation?.serverTiming?.[0];
   return first?.name === 'planhub-document' ? Number(first.description) : 0;
@@ -427,11 +435,11 @@ async function openApp(app, { reload = false } = {}) {
     };
     node.addEventListener('load', () => {
       if (entry.disposed) return;
-      if (!frameIsValid(entry)) {
+      const status = documentStatus(entry);
+      if (status === null) {
         failed('应用未能显示', '请联系应用负责人检查页面错误、同源地址和 iframe 嵌入设置，再重新加载。');
         return;
       }
-      const status = documentStatus(node);
       if (status >= 400) {
         failed('暂时无法打开应用', failureDetail(status));
         if (scoped && (status === 401 || status === 403)) void refreshRegistry();
@@ -501,12 +509,13 @@ function clearWorkspace() {
   $('app-nav').replaceChildren();
   $('home-view').replaceWith(initialHome.cloneNode(true));
   $('app-view').hidden = true;
-  $('boot-state').replaceChildren(element('p', '', '正在准备工作空间'));
+  $('boot-state').replaceChildren(element('h1', '', '正在准备工作空间'));
   $('boot-state').hidden = false;
 }
 
 function summaryDenied(app) {
-  discardFrame(appFrames.get(app.id));
+  // A late home response must not discard a live draft in the active application.
+  if (current === 'home') discardFrame(appFrames.get(app.id));
   void refreshRegistry();
 }
 
@@ -559,7 +568,7 @@ async function readRegistry(signal) {
       scoped = true;
       previousAccount = account.reportedAccount;
       clearWorkspace();
-      $('boot-state').replaceChildren(element('p', '', '等待匹配的门户账号'));
+      $('boot-state').replaceChildren(element('h1', '', '等待匹配的门户账号'));
       return false;
     }
     if (config && next.platform.accessScope === config.platform.accessScope) {
@@ -575,12 +584,11 @@ async function readRegistry(signal) {
     if (response.headers.get('PlanHub-Local-Preview') === '1') window.planHubFrameAccount.useLocalPreview();
     scoped = Boolean(next.platform.accessScope);
     if (scoped && previousAccount === null) {
-      $('boot-state').replaceChildren(element('p', '', '已退出登录'));
+      $('boot-state').replaceChildren(element('h1', '', '已退出登录'));
       return false;
     }
     config = next;
     previousAccount = window.planHubFrameAccount.reportedAccount ?? undefined;
-    brand.setAttribute('aria-label', config.platform.name);
     brand.title = config.platform.name;
     $('brand-organization').textContent = config.platform.organization || '智选车';
     const brandName = $('brand-name');
@@ -589,6 +597,9 @@ async function readRegistry(signal) {
     setHomeAccess(config.platform.canAccessHome);
     manageAccess.hidden = !scoped || !config.platform.canManageAccess;
     renderNavigation();
+    if (scoped && !config.apps.length) {
+      $('empty-directory').replaceChildren(element(config.platform.canAccessHome ? 'p' : 'h1', '', '当前账号暂无可访问的应用'));
+    }
     if (config.platform.canAccessHome) initializeHome();
     else $('home-view').replaceChildren();
     $('boot-state').hidden = true;
@@ -626,7 +637,7 @@ if (hima) {
   account.configure(null, null, true);
   scoped = true;
   previousAccount = account.reportedAccount;
-  if (!previousAccount) $('boot-state').replaceChildren(element('p', '', '等待 HIMA 账号'));
+  if (!previousAccount) $('boot-state').replaceChildren(element('h1', '', '等待 HIMA 账号'));
   window.addEventListener('pagehide', event => {
     if (!event.persisted) void fetch('./api/planhub/hima', {
       method:'DELETE', keepalive:true, redirect:'error', credentials:'omit',
@@ -638,12 +649,12 @@ if (!hima || previousAccount) void refreshRegistry();
 
 async function resumeWorkspace() {
   if (document.hidden) {
-    if (scoped) document.body.hidden = true;
+    if (scoped) document.body.classList.add('checking-access');
     return;
   }
   const ready = waitingForSession ? await refreshRegistry() : config && (!scoped || await refreshRegistry());
   if (document.hidden) return;
-  document.body.hidden = false;
+  document.body.classList.remove('checking-access');
   if (ready && current === 'home') {
     void reconciliation?.refresh();
     void calendar?.refresh();

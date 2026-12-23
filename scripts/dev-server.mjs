@@ -24,7 +24,7 @@ export function parseRequestPath(rawUrl) {
   const decoded = decodeURIComponent(rawPath);
   if (/[\\%:#\x00-\x1f\x7f]/.test(decoded) || decoded.includes('//')) throw new Error('Invalid path');
   const parts = decoded.split('/').filter(Boolean);
-  if (parts.some(part => part === '.' || part === '..' || part.startsWith('.') || PRIVATE.has(part.toLowerCase()) || /[. ]$/.test(part))) throw new Error('Private path');
+  if (parts.some(part => part === '.' || part === '..' || part.startsWith('.') || /[. ]$/.test(part))) throw new Error('Private path');
   return { pathname: decoded, parts };
 }
 
@@ -123,7 +123,9 @@ export function createRequestHandler({
       } catch { return send(503, 'Service unavailable'); }
       if (response.destroyed) return;
       if (pathname === '/' + id) return send(308, 'Redirecting', {Location: directoryLocation()});
-      const upstreamPath = parts[0] === id && app.stripPrefix ? request.url.slice(id.length + 1) : request.url;
+      // Match the decoded ID, but remove the raw segment so escapes and queries stay intact.
+      const upstreamPath = parts[0] === id && app.stripPrefix
+        ? request.url.slice(request.url.indexOf('/', 1)) : request.url;
       proxyRequest(request, response, app, upstreamPath, send, id);
       return;
     }
@@ -139,6 +141,8 @@ export function createRequestHandler({
       })},request.url,send,'sop');
       return;
     }
+    // Local filesystem names do not restrict routes served by independent applications.
+    if (parts.some(part => PRIVATE.has(part.toLowerCase()))) return send(400, 'Private path');
     if (!['GET', 'HEAD'].includes(request.method)) return send(405, 'Method not allowed', { Allow: 'GET, HEAD' });
     const base = mount?.root ?? portalRoot;
     let relativeParts = mount ? parts.slice(1) : parts;

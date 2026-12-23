@@ -17,7 +17,8 @@ button,a{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 a{color:inherit;text-decoration:none}
 button{cursor:pointer}button:disabled{cursor:not-allowed}
 button,input,a{outline-offset:4px}
-button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--ring)}
+a:focus-visible{outline:3px solid var(--ring)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 [hidden]{display:none!important}
 svg{display:block;width:20px;height:20px;flex-shrink:0}
 h1,h2,h3,h4,p{margin:0}
@@ -140,7 +141,7 @@ main{grid-column:2;min-width:0}
 .calendar-nav [data-month-step="0"]{min-width:calc(4em + 8px);padding-inline:4px;white-space:nowrap}
 .calendar-nav [data-month-step="0"]:enabled{color:var(--accent-hover);font-weight:600}
 .calendar-nav button:disabled{cursor:default}
-.calendar-nav button:focus-visible,.calendar-day:focus-visible{outline-offset:-3px}
+.calendar-nav button:focus-visible,.calendar-day:focus-visible{outline-offset:-2px}
 .order-calendar table{width:100%;table-layout:fixed;border-collapse:collapse}
 .order-calendar th{padding:6px 0;color:var(--muted);font-size:var(--type-note);font-weight:550;text-align:center}
 .order-calendar th:first-child{width:40px}
@@ -155,7 +156,7 @@ main{grid-column:2;min-width:0}
 .order-calendar tbody th{vertical-align:top;padding-top:9px;font-weight:500}
 .calendar-day{width:100%;display:flex;flex-direction:column;align-items:flex-start;min-height:clamp(48px,6.8dvh,72px);gap:2px;padding:3px 4px;border:0;border-radius:7px;background:none;color:var(--ink);text-align:left;transition:background-color 140ms ease,box-shadow 140ms ease}
 .calendar-day time{display:grid;place-items:center;min-width:26px;min-height:26px;font-size:var(--type-body)}
-.adjacent-day time{color:var(--muted);opacity:.75}
+.adjacent-day time{color:var(--muted)}
 .calendar-day time[aria-current]{color:#fff;background:var(--accent);border-radius:50%;font-weight:650}
 button.calendar-day:hover{background:var(--accent-soft)}
 button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
@@ -194,6 +195,9 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
 .app-entry svg{width:18px;height:18px;color:var(--accent-hover)}
 .app-entry:is(:hover,:focus-visible){border-color:var(--accent);background:var(--accent-soft);color:var(--accent-hover)}
 .app-unavailable{color:var(--muted);font-weight:400}
+body:not(.checking-access) > #session-check,body.checking-access > :not(#session-check){display:none!important}
+#session-check{animation:show-check 0s .18s backwards}
+@keyframes show-check{from{opacity:0}}
 .empty-state{max-width:600px;margin:auto;padding:100px 24px;text-align:center}
 .empty-state h1{font-size:var(--type-title);font-weight:600;margin:20px 0 12px}
 .empty-state p{color:var(--muted);overflow-wrap:anywhere}
@@ -306,9 +310,10 @@ button.calendar-day[aria-expanded="true"]{background:var(--accent-soft);box-shad
 #access-members button[aria-pressed=true]{color:var(--accent-hover);background:var(--accent-soft);font-weight:600}
 #access-members small{margin-left:auto;flex:none;font-size:var(--type-note);font-weight:500;color:var(--muted)}
 .access-permissions{padding:16px 20px 20px;overflow:auto}
-.access-role{margin-top:6px;border-bottom:1px solid var(--line);font-weight:600}
-.access-permissions .access-role{padding:8px 0 12px;min-height:44px}
-.access-permissions .access-role:has(:disabled),.access-role input:disabled{cursor:default;color:var(--muted)}
+.access-role{display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;margin-top:6px;border-bottom:1px solid var(--line);font-weight:600}
+.access-permissions .access-role label{padding:8px 0 12px;min-height:44px}
+.access-role label:has(:disabled),.access-role input:disabled{cursor:default;color:var(--muted)}
+#access-role-reason{font-size:var(--type-note);font-weight:400;color:var(--muted)}
 .access-app-count{margin:8px 0;color:var(--muted);font-size:13px}
 #access-count{font-variant-numeric:tabular-nums}
 #access-apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}

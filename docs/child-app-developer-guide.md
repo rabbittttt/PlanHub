@@ -131,6 +131,7 @@
 
 - 静态页设置 `type: static`、`root`、`entry` 和 `publicPaths`。
 - 动态页参考已有代理，设置 `type: proxy`、`target: http://127.0.0.1:{port}`、`stripPrefix`、`rootRoutes: []`、`healthPath`、`healthKeys` 和 `start`。向导已把端口登记在 [integration/ports.json](../integration/ports.json) 的同一 ID 下；启动参数使用 `{port}`。已有发布绑定的应用可以用 `useReleaseContract: true` 复用其健康检查与前缀设置。
+- 动态应用可在自己的前缀下使用 /api/data/、/scripts/ 等路径。去掉应用前缀时，门户保留其余路径的原始编码和查询参数。静态目录的文件访问限制不变。
 
 <a id="docker-contracts"></a>
 

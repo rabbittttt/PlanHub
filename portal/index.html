@@ -11,17 +11,18 @@
   <link rel="icon" href="./assets/favicon.ico?v=clear-p-20261119" sizes="any">
   <link rel="icon" href="./assets/favicon.svg?v=clear-p-20261119" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=clear-p-20261119">
-  <link rel="stylesheet" href="./css/portal.css?v=home-access">
+  <link rel="stylesheet" href="./css/portal.css">
   <!--planhub-hima-->
-  <script src="./js/frame-account.js?v=frame-origin-20261217"></script>
-  <script type="module" src="./js/portal.js?v=home-access"></script>
+  <script src="./js/frame-account.js"></script>
+  <script type="module" src="./js/portal.js"></script>
 </head>
 <body>
+  <div id="session-check" class="empty-state" role="status"><span class="spinner" aria-hidden="true"></span><h1>正在核对访问权限</h1></div>
   <a class="skip-link" href="#main">跳转到工作区</a>
   <div class="shell">
     <aside class="sidebar">
       <div class="sidebar-heading">
-        <a class="brand" aria-label="智选车计划部工作台" title="智选车计划部工作台">
+        <a class="brand" title="智选车计划部工作台">
           <img class="brand-mark" src="./assets/planning-icon.svg?v=clear-p-20261119" width="36" height="36" alt="">
           <span class="brand-copy"><span id="brand-organization" class="brand-organization">智选车</span><strong id="brand-name">计划部工作台</strong></span>
         </a>
@@ -82,24 +83,24 @@
         </nav>
       </section>
 
-      <p id="empty-directory" class="empty-state" role="status" hidden>当前账号暂无可访问的应用</p>
+      <div id="empty-directory" class="empty-state" role="status" hidden></div>
       <section id="app-view" class="app-view" hidden aria-labelledby="app-title">
         <h1 id="app-title" class="sr-only"></h1>
-        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay" role="status"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><h2 id="frame-message"></h2><p id="frame-detail"></p><div id="frame-actions" class="frame-actions"><button id="retry-app" class="primary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>
+        <div class="frame-container" id="frame-container"><div id="frame-overlay" class="frame-overlay"><div class="frame-overlay-card"><span id="frame-spinner" class="spinner"></span><span id="frame-status-icon" class="frame-status-icon" hidden></span><div role="status"><h2 id="frame-message"></h2><p id="frame-detail"></p></div><div id="frame-actions" class="frame-actions"><button type="button" id="retry-app" class="primary-button" hidden><span data-icon="refresh"></span>重新加载</button><a id="back-home" class="secondary-button" href="#/home" hidden>返回工作台</a></div></div></div></div>
       </section>
     </main>
   </div>
   <dialog id="access-admin" aria-labelledby="access-title">
     <header class="access-bar">
       <h2 id="access-title">权限管理</h2>
-      <button id="access-close" aria-label="关闭" data-icon="close"></button>
+      <button type="button" id="access-close" aria-label="关闭" data-icon="close"></button>
     </header>
     <p id="access-loading" role="status">正在加载权限</p>
     <div id="access-editor" hidden>
       <section class="access-accounts" aria-label="成员账号">
         <form id="access-form">
           <input id="access-search" type="search" aria-label="搜索或添加账号" placeholder="搜索或添加账号" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false">
-          <button id="access-add" class="secondary-button" aria-label="添加账号">添加</button>
+          <button type="button" id="access-add" class="secondary-button" aria-label="添加账号">添加</button>
         </form>
         <div id="access-members"></div>
         <p id="access-empty" hidden>无匹配账号</p>
@@ -107,9 +108,12 @@
       <section class="access-permissions" aria-labelledby="access-account">
         <div class="access-bar">
           <h3 id="access-account"></h3>
-          <button id="access-remove">撤销应用权限</button>
+          <button type="button" id="access-remove">撤销应用权限</button>
         </div>
-        <label class="access-role"><input id="access-role" type="checkbox">工作台管理员</label>
+        <div class="access-role">
+          <label><input id="access-role" type="checkbox" aria-describedby="access-role-reason">工作台管理员</label>
+          <small id="access-role-reason" hidden></small>
+        </div>
         <div class="access-bar access-app-count">
           <span>可访问应用 <span id="access-count"></span></span>
           <label><input id="access-all" type="checkbox">全选</label>
@@ -119,12 +123,12 @@
     </div>
     <p id="access-error" role="alert"></p>
     <footer class="access-bar">
-      <button id="access-reload" class="secondary-button" hidden>重新载入</button>
-      <button id="access-cancel" class="secondary-button">取消</button>
-      <button id="access-save" class="primary-button" disabled>保存</button>
+      <button type="button" id="access-reload" class="secondary-button" hidden>重新载入</button>
+      <button type="button" id="access-cancel" class="secondary-button">取消</button>
+      <button type="button" id="access-save" class="primary-button" disabled>保存</button>
     </footer>
   </dialog>
-  <div id="nav-tooltip" class="nav-tooltip" role="tooltip" hidden></div>
+  <div id="nav-tooltip" class="nav-tooltip" aria-hidden="true" hidden></div>
   <noscript><div class="noscript">请启用 JavaScript 以使用业务应用导航。</div></noscript>
 </body>
 </html>

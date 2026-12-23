@@ -23,7 +23,7 @@ test('opt-in SOP preview preserves prefix and replaces untrusted proxy identity 
     assert.equal(res.status,200);await res.text();
     assert.equal(observed.url,'/sop/api/plans?q=1');assert.equal(observed.method,'POST');
     assert.equal(observed.headers['x-sop-user'],user);assert.equal(observed.headers['x-sop-proxy-key'],secret);
-    assert.equal(observed.headers['x-sop-admin'],undefined);assert.equal(observed.body,'{}');
+    assert.equal(observed.headers['x-sop-admin'],'0');assert.equal(observed.body,'{}');
     assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/api/plans`)).status,404);
     assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/sop`,{redirect:'manual'})).status,308);
   }finally{await close(proxy);await close(backend);}

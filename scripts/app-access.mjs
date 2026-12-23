@@ -1,8 +1,8 @@
 import {createHmac} from 'node:crypto';
 
+export const ACCOUNT_PATTERN = /^([A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/;
 export function isAccount(value) {
-  return typeof value === 'string' && value.length <= 100 &&
-    /^([A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+)$/.test(value);
+  return typeof value === 'string' && value.length <= 100 && ACCOUNT_PATTERN.test(value);
 }
 
 // An absent policy preserves older installations. An explicit empty list denies every app.

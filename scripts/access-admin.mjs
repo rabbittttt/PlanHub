@@ -2,7 +2,7 @@ import path from 'node:path';
 import {createHmac,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {mkdir, open, rename, unlink} from 'node:fs/promises';
-import {compileAppAccess, isAccount} from './app-access.mjs';
+import {ACCOUNT_PATTERN, compileAppAccess, isAccount} from './app-access.mjs';
 
 const MAX_BYTES = 1024 * 1024;
 
@@ -145,7 +145,7 @@ export function createAccessManager(config, bindings, payload, database, {develo
         'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'});
       response.end(JSON.stringify(data));
     };
-    const listing = () => send(200, {revision, apps, admins:withLocalAdmin(savedAdmins ?? bootstrap), members:policy.members(),
+    const listing = () => send(200, {revision, apps, accountPattern:ACCOUNT_PATTERN.source, admins:withLocalAdmin(savedAdmins ?? bootstrap), members:policy.members(),
       ...((development || direct) && {protectedAdmin:direct ? debug : actor})});
     if (!policy.canManage(actor)) return send(403, {error:'无权管理应用权限'});
     // The development listener validates both the loopback peer and Host before routing.

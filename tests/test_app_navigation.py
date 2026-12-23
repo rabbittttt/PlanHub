@@ -177,8 +177,15 @@ class AppNavigationTests(unittest.TestCase):
             manage.click()
             dialog = frame.get_by_role('dialog', name='权限管理')
             search = dialog.get_by_role('searchbox')
+            search.fill('bad account')
+            dialog.get_by_role('button', name='添加账号').click()
+            self.assertEqual(search.get_attribute('aria-invalid'), 'true')
+            self.assertTrue(dialog.get_by_text('账号格式无效', exact=False).is_visible())
             search.fill('member')
             search.press('Enter')
+            self.assertEqual(frame.locator('#access-members button:visible').count(), 0)
+            dialog.get_by_role('button', name='添加账号').click()
+            self.assertIsNone(search.get_attribute('aria-invalid'))
             frame.locator('#access-all').check()
             for width, height in [(1440, 900), (390, 844)]:
                 page.set_viewport_size({'width':width, 'height':height})
@@ -251,7 +258,7 @@ class AppNavigationTests(unittest.TestCase):
             self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
             if width == 1440:
                 search.fill('employee')
-                search.press('Enter')
+                dialog.get_by_role('button', name='添加账号').click()
                 dialog.get_by_label('Alpha').check()
                 frame.locator('#access-save').click()
                 dialog.wait_for(state='hidden')
@@ -406,8 +413,14 @@ class AppNavigationTests(unittest.TestCase):
             page.set_viewport_size({'width': width, 'height': height})
             self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
             self.assertLessEqual(page.locator('#access-save').bounding_box()['y'] + 40, height)
-        search.fill('team\\user')
+        search.fill('adm')
         search.press('Enter')
+        self.assertEqual(page.locator('#access-members button').count(), 1)
+        self.assertEqual(page.locator('#access-account').inner_text(), 'TEAM\\admin')
+        self.assertIn('管理员', page.locator('#access-members button').inner_text())
+        self.assertTrue(page.locator('#access-role-reason').is_visible())
+        search.fill('team\\user')
+        dialog.get_by_role('button', name='添加账号').click()
         page.locator('#access-all').check()
         dialog.get_by_label('Beta').uncheck()
         page.locator('#access-save').click()
@@ -466,7 +479,7 @@ class AppNavigationTests(unittest.TestCase):
             role.wait_for()
             self.assertTrue(role.is_checked() and role.is_disabled())
             search.fill('reviewer')
-            search.press('Enter')
+            dialog.get_by_role('button', name='添加账号').click()
             dialog.get_by_label('全选').check()
             self.assertFalse(role.is_checked())
             dialog.get_by_label('全选').uncheck()
@@ -655,6 +668,23 @@ class AppNavigationTests(unittest.TestCase):
         self.page.clock.fast_forward(31000)
         self.assertEqual(self.counts['GET', path], reads)
 
+    def test_reconciliation_backs_off_during_outage_and_resumes_normal_polling(self):
+        detail = self.register_reconciliation()
+        self.page.clock.install()
+        self.status[detail] = 503
+        self.page.reload()
+        self.page.get_by_text('暂时无法读取核对结果').wait_for()
+        self.page.clock.fast_forward(16000)
+        self.assertEqual(self.counts['GET', detail], 1)
+        self.json_responses[detail] = None
+        self.status[detail] = 200
+        self.page.clock.fast_forward(14500)
+        self.page.get_by_text('暂无对账周报', exact=False).wait_for()
+        self.assertEqual(self.counts['GET', detail], 2)
+        with self.page.expect_response(lambda response: response.url.split('?', 1)[0].endswith(detail), timeout=5000):
+            self.page.clock.fast_forward(15500)
+        self.assertEqual(self.counts['GET', detail], 3)
+
     def test_home_reconciliation_distinguishes_empty_and_failed_results(self):
         detail = self.register_reconciliation()
         self.json_responses[detail] = {'week_of': '2026-12-07', 'months': ['2026-12', '2027-02'], 'result': {'groups': [], 'issues': []}}
@@ -753,6 +783,37 @@ class AppNavigationTests(unittest.TestCase):
         self.assertNotIn('本期暂无业务风险', panel.inner_text())
         self.assertNotIn('2026-12-07 周报', panel.inner_text())
 
+    def test_order_brief_document_failure_rechecks_grants_and_preserves_back_navigation(self):
+        page = self.page
+        self.config['platform'].update(accessScope='same', loadTimeoutMs=20000)
+        self.config['groups'][0]['apps'].append(dict(
+            id='orderiq', name='订单分析', url='/orders/', enabled=True, status='ready'))
+        self.json_responses['/orders/api/annotations'] = {'entries': []}
+        self.json_responses['/orders/api/catalog'] = {'subjects': []}
+        status = 503
+        document = """<button onclick="parent.postMessage({type:'order-brief:back'},location.origin)">返回</button>
+          <script>if (frameElement.id==='order-brief-frame')
+          parent.postMessage({type:'order-brief:size',height:220},location.origin)</script>"""
+        page.route('**/orders/', lambda r: r.fulfill(status=status, content_type='text/html',
+                   body=document if status == 200 else '<title>Unavailable</title>'))
+        page.reload()
+        panel = page.locator('#order-brief')
+        panel.get_by_text('暂时无法加载').wait_for(timeout=5000)
+        self.assertEqual(panel.locator('iframe').count(), 0)
+        for status in [403, 401]:
+            with page.expect_response('**/config/apps.json', timeout=5000):
+                panel.get_by_role('button', name='重试').click()
+            panel.get_by_text('暂无访问权限').wait_for(timeout=5000)
+            self.assertEqual(panel.locator('iframe').count(), 0)
+        status = 200
+        self.navigate('orderiq')
+        self.frame().get_by_text('返回').click()
+        page.wait_for_url('**/#/home', timeout=5000)
+        panel.get_by_role('button', name='重试').click()
+        ready = panel.locator('iframe:not(.loading)')
+        ready.wait_for(timeout=5000)
+        self.assertEqual(ready.get_attribute('referrerpolicy'), 'same-origin')
+
     def test_order_brief_is_scoped_and_links_to_a_retained_order_frame(self):
         self.assertTrue(self.page.locator('#order-brief').is_hidden())
         self.assertEqual(self.page.locator('#order-brief-frame').count(), 0)
@@ -833,10 +894,13 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(details.inner_text().count('样例车型上市'), 1)
         details.get_by_role('button', name='关闭当日标注').click()
         details.wait_for(state='hidden')
-        jan8.get_by_role('button').click()
+        jan8.get_by_role('button').press('Enter')
         details.wait_for(state='visible')
+        self.assertEqual(details.locator('button:focus').count(), 1)
+        self.assertEqual(details.locator('button').get_attribute('aria-describedby'), 'calendar-detail-title')
         self.page.keyboard.press('Escape')
         details.wait_for(state='hidden')
+        self.assertEqual(jan8.locator('button:focus').count(), 1)
         for day, week in (('2027-01-01', 'W53'), ('2027-01-04', 'W01')):
             row = calendar.locator('tr').filter(has=self.page.locator(f'[data-date="{day}"]'))
             self.assertEqual(row.locator('th[scope="row"]').inner_text(), week)
@@ -954,7 +1018,8 @@ class AppNavigationTests(unittest.TestCase):
         page.wait_for_selector('#app-frame[data-app="alpha"]')
 
         # Home may change independently of all business grants.
-        platform.update(accessScope='with-home', canAccessHome=True)
+        self.page.route('**/orders/', lambda r: r.fulfill(content_type='text/html', body='<title>Orders</title>'))
+        platform.update(accessScope='with-home', canAccessHome=True, loadTimeoutMs=20000)
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         with page.expect_request(lambda r: r.url.endswith(reconcile + '?home=1')):
             page.locator('#home-link').click()
@@ -1004,6 +1069,28 @@ class AppNavigationTests(unittest.TestCase):
         self.assertLess(empty['y'] + empty['height'], 870)
         self.assertFalse(any('/api/' in path for method, path in self.counts))
         self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 390)
+
+    def test_resume_shows_only_pending_status_until_scope_is_verified(self):
+        page = self.page
+        self.config['platform'].update(accessScope='same')
+        page.goto(self.origin + '/?scoped#/app/alpha')
+        draft = self.frame().get_by_role('textbox')
+        draft.fill('draft')
+        gate = self.delays['GET', '/config/apps.json'] = threading.Event()
+        switch = """hidden => {
+            Object.defineProperty(document, 'hidden', {value:hidden,configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+        page.evaluate(switch, True)
+        with page.expect_request('**/config/apps.json'):
+            page.evaluate(switch, False)
+        try:
+            page.locator('#session-check').wait_for()
+            self.assertTrue(page.locator('.shell').is_hidden())
+        finally:
+            gate.set()
+        page.locator('#session-check').wait_for(state='hidden')
+        self.assertEqual(draft.input_value(), 'draft')
 
     def test_scoped_frames_keep_same_account_drafts_but_reset_on_switch_and_signout(self):
         self.config['platform'].update(accessScope='first', loadTimeoutMs=20000)
@@ -1055,6 +1142,7 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(host.locator('iframe,#app-nav a,#home-apps a').count(), 0)
 
     def test_scoped_revocation_removes_summary_and_does_not_retry_forever(self):
+        self.page.clock.install()
         self.config['platform']['accessScope'] = 'first'
         path = self.register_reconciliation()
         self.json_responses[path] = {'week_of': '2026-12-07', 'months': ['2026-12'], 'result': {
@@ -1064,9 +1152,13 @@ class AppNavigationTests(unittest.TestCase):
         self.assertTrue(self.page.locator('#workbench-calendar').is_hidden())
         self.status[path] = 403
         self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        self.page.get_by_text('暂时无法读取核对结果', exact=True).wait_for()
+        self.page.get_by_text('暂无访问权限', exact=True).wait_for()
         self.assertNotIn('旧核对', self.page.locator('#home-view').inner_text())
         self.assertEqual(self.counts['GET', path], 2)
+        background = []
+        self.page.on('request', lambda r: background.append(r.url) if path in r.url else None)
+        self.page.clock.fast_forward(31000)
+        self.assertEqual(background, [])
         self.config['platform']['accessScope'] = 'second'
         self.config['groups'][0]['apps'].pop()
         self.page.locator('.reconciliation-retry').click()
@@ -1297,9 +1389,9 @@ class AppNavigationTests(unittest.TestCase):
         toggle.click()
         self.assertTrue(main.evaluate('el => el.inert'))
         self.page.set_viewport_size({'width': 641, 'height': 844})
-        self.page.wait_for_function("!document.querySelector('#main').inert")
+        self.page.locator('#main:not([inert])').wait_for(state='attached')
         self.page.set_viewport_size({'width': 640, 'height': 844})
-        self.page.wait_for_function("document.querySelector('#main').inert")
+        self.page.locator('#main[inert]').wait_for(state='attached')
         self.assertTrue(self.page.locator('a[data-app="alpha"]:focus').count())
 
     def test_mobile_navigation_keeps_hidden_pages_out_of_focus_order(self):

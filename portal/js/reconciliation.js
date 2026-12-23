@@ -53,11 +53,14 @@ export function createReconciliationPanel(panel, sop, onDenied) {
   let request, rows = [], expanded = false, loadedAccount = null;
   let loadingAccount = null, lastRead = '', nextRefresh;
 
+  const interval = 15000;
+  let delay = interval;
+
   function schedule() {
     clearTimeout(nextRefresh);
     nextRefresh = setTimeout(() => {
       if (!document.hidden && panel.isConnected && !panel.closest('[hidden]')) void refresh();
-    }, 15000);
+    }, delay);
   }
 
   function setStatus(text, tone = 'neutral') {
@@ -115,6 +118,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
   }
 
   function hide() {
+    delay = interval;
     clearTimeout(nextRefresh);
     request?.abort();
     request = null;
@@ -148,6 +152,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
     const controller = new AbortController();
     request = controller;
     loadingAccount = accountKey;
+    let poll = true;
     try {
       const options = {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
@@ -156,14 +161,19 @@ export function createReconciliationPanel(panel, sop, onDenied) {
       };
       const response = await fetch(sop.url + 'api/reconcile/weekly/latest?home=1', options);
       if (request !== controller) return;
-      if (onDenied && (response.status === 401 || response.status === 403)) {
+      if (response.status === 401 || response.status === 403) {
+        poll = false;
         clearDisplay();
-        onDenied(sop);
+        setStatus('暂无访问权限', 'neutral');
+        retry.hidden = false;
+        onDenied?.(sop);
+        return;
       }
       if (!response.ok) throw new Error('Reconciliation unavailable');
       const report = await response.json();
       if (request !== controller) return;
       if (report === null) {
+        delay = interval;
         clearDisplay();
         loadedAccount = accountKey;
         setStatus('暂无对账周报', 'neutral');
@@ -204,8 +214,10 @@ export function createReconciliationPanel(panel, sop, onDenied) {
         link.hidden = rows.length === 0;
       }
       retry.hidden = true;
+      delay = interval;
     } catch {
       if (request !== controller) return;
+      delay = Math.min(delay * 2, 120000);
       if (accountChanged) clearDisplay();
       setStatus(lastRead ? `更新失败，显示 ${lastRead} 读取的结果` : '暂时无法读取核对结果', 'error');
       retry.hidden = false;
@@ -213,7 +225,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
       if (request === controller) {
         request = null;
         loadingAccount = null;
-        schedule();
+        if (poll) schedule();
       }
     }
   }

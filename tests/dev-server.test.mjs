@@ -16,6 +16,7 @@ async function fixture(t) {
   }
   await Promise.all([
     writeFile(path.join(root, 'portal/index.html'), '<title>portal</title>'),
+    writeFile(path.join(root, 'portal/app.css'), 'body { margin: 0; }'),
     writeFile(path.join(root, 'portal/js/app.js'), 'export const ready = true;'),
     writeFile(path.join(root, 'apps/reports/index.html'), '<title>reports</title>'),
     writeFile(path.join(root, 'data/private.txt'), 'private fixture'),
@@ -56,6 +57,10 @@ test('preview serves portal and explicit static mounts, including correct HEAD a
   }
   const js = await request(port, '/js/app.js');
   assert.match(js.headers['content-type'], /javascript/);
+  for (const asset of [js, await request(port, '/app.css'), await request(port, '/')]) {
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers['cache-control'], /\bno-store\b/);
+  }
   const head = await request(port, '/reports/', 'HEAD');
   assert.equal(head.status, 200);
   assert.equal(head.body, '');
@@ -68,6 +73,30 @@ test('preview serves portal and explicit static mounts, including correct HEAD a
   assert.equal(new URL(redirect.headers.location, outer + '?view=all').href, outer + '/?view=all');
   assert.equal(new URL(redirect.headers.location, 'https://portal.test/reports').pathname, '/reports/');
   assert.equal((await request(port, '/', 'POST')).status, 405);
+});
+
+test('proxy keeps raw paths and queries while file restrictions stay on static mounts', async t => {
+  const root = await fixture(t);
+  const backend = http.createServer((req, res) => res.end(req.url));
+  await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => backend.close(resolve)));
+  const proxy = {type:'proxy', target:'http://127.0.0.1:' + backend.address().port, stripPrefix:true, rootRoutes:[]};
+  const port = await serve(t, root, {
+    sample: proxy, intact: {...proxy, stripPrefix:false},
+    reports: {type:'static', root:path.join(root, 'apps/reports'), entry:'index.html', publicPaths:['scripts/']}
+  });
+  for (const [url, expected] of [
+    ['/s%61mple/api/data/%E6%9C%88?key=a%20b&k=%25', '/api/data/%E6%9C%88?key=a%20b&k=%25'],
+    ['/sample/scripts/widget.js', '/scripts/widget.js'],
+    ['/intact/api/logs/?time=12:30', '/intact/api/logs/?time=12:30']
+  ]) {
+    const result = await request(port, url);
+    assert.equal(result.status, 200);
+    assert.equal(result.body, expected);
+  }
+  assert.equal((await request(port, '/s%61mple?x=/test')).headers.location, './s%61mple/?x=/test');
+  assert.equal((await request(port, '/reports/scripts/widget.js')).status, 400);
+  assert.equal((await request(port, '/sample/../data/file')).status, 400);
 });
 
 test('unknown applications and files produce 404 instead of portal fallbacks', async t => {

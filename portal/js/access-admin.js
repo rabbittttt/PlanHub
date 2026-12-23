@@ -5,7 +5,8 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
   const dialog = get('admin'), editor = get('editor'), search = get('search');
   const list = get('members'), apps = get('apps'), all = get('all');
   const remove = get('remove'), save = get('save'), reload = get('reload'), error = get('error');
-  const role = get('role');
+  const role = get('role'), reason = get('role-reason');
+  let accountPattern;
   const members = new Map();
   let revision, selected, request, protectedAdmin;
   const originalAdmins = new Set();
@@ -17,7 +18,9 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
     originalAdmins.clear();
     protectedAdmin = null;
     role.checked = false;
-    role.removeAttribute('title');
+    reason.textContent = '';
+    reason.hidden = true;
+    search.removeAttribute('aria-invalid');
     list.replaceChildren();
     apps.replaceChildren();
     search.value = get('account').textContent = get('count').textContent = error.textContent = '';
@@ -48,7 +51,8 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
     const locked = selected.account.toLowerCase() === protectedAdmin;
     const last = selected.admin && !Array.from(members.values()).some(m => m !== selected && m.admin);
     role.disabled = locked || last;
-    role.title = locked ? '本机调试管理员' : last ? '至少保留一名管理员' : '';
+    reason.textContent = locked ? '本机调试管理员' : last ? '至少保留一名管理员' : '';
+    reason.hidden = !role.disabled;
   }
 
   function select(member) {
@@ -65,7 +69,7 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
     const member = { account, apps: new Set(ids), admin, button };
     members.set(account.toLowerCase(), member);
     button.textContent = account;
-    button.setAttribute('aria-label', account);
+    button.type = 'button';
     button.setAttribute('aria-pressed', 'false');
     const badge = document.createElement('small');
     badge.textContent = '管理员';
@@ -78,6 +82,7 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
 
   function render(data) {
     revision = data.revision;
+    accountPattern = data.accountPattern ? new RegExp(data.accountPattern) : null;
     protectedAdmin = data.protectedAdmin?.toLowerCase();
     for (const name of data.admins) originalAdmins.add(name.toLowerCase());
     for (const {account, apps} of data.members) add(account, apps, originalAdmins.has(account.toLowerCase()));
@@ -95,17 +100,37 @@ export function createAccessAdmin({ onSaved, onDenied, sessionHeaders = () => ({
     search.focus();
   }
 
+  // Enter selects a search result. Only the explicit add button creates a draft.
   get('form').addEventListener('submit', event => {
     event.preventDefault();
+    const match = members.get(search.value.trim().toLowerCase()) ??
+      [...members.values()].find(member => !member.button.hidden);
+    if (match) {
+      select(match);
+      match.button.focus();
+    }
+  });
+  get('add').addEventListener('click', () => {
     const account = search.value.trim();
-    if (!account) return;
+    if (!account || (accountPattern && !accountPattern.test(account))) {
+      search.setAttribute('aria-invalid', 'true');
+      error.textContent = account ? '账号格式无效，请检查工号或域账号' : '请输入账号';
+      search.focus();
+      return;
+    }
     const member = members.get(account.toLowerCase()) || add(account, [], false);
     search.value = '';
     filter();
     select(member);
     member.button.focus();
   });
-  search.addEventListener('input', filter);
+  search.addEventListener('input', () => {
+    if (search.hasAttribute('aria-invalid')) {
+      search.removeAttribute('aria-invalid');
+      error.textContent = '';
+    }
+    filter();
+  });
   remove.addEventListener('click', () => {
     if (reload.hidden) error.textContent = '';
     if (selected.admin) {

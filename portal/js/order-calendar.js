@@ -113,10 +113,13 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
           }
           if (entries.length > 2) tile.append(node('span', '+' + (entries.length - 2), 'calendar-more'));
           tile.append(node('span', `${entries.length}条`, 'calendar-count'));
-          tile.addEventListener('click', () => {
+          tile.addEventListener('click', event => {
             selected = selected === key ? null : key;
             renderDetails();
-            if (selected) detail.scrollIntoView({ block: 'nearest' });
+            if (selected) {
+              detail.scrollIntoView({ block: 'nearest' });
+              if (event.detail === 0) detail.querySelector('button').focus();
+            }
           });
         }
         cell.append(tile);
@@ -131,6 +134,7 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
   }
 
   function renderDetails() {
+    const restoreClose = detail.contains(document.activeElement);
     body.querySelector('button[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
     const active = days.get(selected);
     detail.hidden = !active;
@@ -138,10 +142,13 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
     if (active) {
       body.querySelector(`[data-date="${selected}"] button`)?.setAttribute('aria-expanded', 'true');
       const detailHeader = node('div', undefined, 'calendar-detail-header');
-      detailHeader.append(node('h3', `${selected} · ${active.length}条标注`));
+      const heading = node('h3', `${selected} · ${active.length}条标注`);
+      heading.id = 'calendar-detail-title';
+      detailHeader.append(heading);
       const closeButton = node('button', undefined, 'calendar-detail-close');
       closeButton.type = 'button';
       closeButton.setAttribute('aria-label', '关闭当日标注');
+      closeButton.setAttribute('aria-describedby', heading.id);
       closeButton.append(closeIcon());
       closeButton.addEventListener('click', () => closeDetails({ restoreFocus: true }));
       detailHeader.append(closeButton);
@@ -157,6 +164,7 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
         list.append(item);
       }
       detail.append(list);
+      if (restoreClose) closeButton.focus({preventScroll:true});
     }
   }
 
