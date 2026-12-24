@@ -27,9 +27,17 @@ FAMILIES = {
 FACTS = sorted({t for family in FAMILIES.values() for tables in family.values() for t in tables})
 
 
-def require(ok, message):
+class ContractError(ValueError):
+    """Only the fixed reason may be shared. IDs and counts stay in the local message."""
+
+    def __init__(self, reason, context=""):
+        self.reason = reason
+        super().__init__(f"{context} {reason}" if context else reason)
+
+
+def require(ok, message, context=""):
     if not ok:
-        raise ValueError(message)
+        raise ContractError(message, context)
 
 
 def init(db):
@@ -53,7 +61,10 @@ def check_schema(db):
 
 def timestamp(text, frac=False):
     pattern = "%Y-%m-%d %H:%M:%S" + (".%f" if frac else "")
-    dt = datetime.strptime(text, pattern)
+    try:
+        dt = datetime.strptime(text, pattern)
+    except ValueError as exc:
+        raise ContractError("时间格式无效") from exc
     require(dt.isoformat(" ", timespec="milliseconds" if frac else "seconds") == text, "时间格式无效")
     return dt
 
@@ -66,7 +77,7 @@ def check_periods(db, sid, family, grain):
     ):
         n += 1
         dt = timestamp(start)
-        require(dt < timestamp(end), f"序列 {sid} 时间区间错误")
+        require(dt < timestamp(end), "时间区间错误", f"序列 {sid}")
         if key == "total":
             continue
         if key == "last28":
@@ -74,15 +85,15 @@ def check_periods(db, sid, family, grain):
             continue
         if family == "launch":
             require(re.fullmatch({"hour": "H", "day": "D", "week": "W"}[grain] + "[1-9][0-9]*", key),
-                    f"序列 {sid} 首销期号错误")
+                    "首销期号错误", f"序列 {sid}")
         else:
             fmt = {"hour": "%Y-%m-%d %H", "day": "%Y-%m-%d", "month": "%Y-%m"}
             year, week, _ = dt.isocalendar()
             expected = f"{year:04d}-W{week:02d}" if grain == "week" else dt.strftime(fmt.get(grain, "total"))
-            require(key == expected, f"序列 {sid} 周期键和起点不匹配")
-        require(last is None or last < dt, f"序列 {sid} 周期顺序错误")
+            require(key == expected, "周期键和起点不匹配", f"序列 {sid}")
+        require(last is None or last < dt, "周期顺序错误", f"序列 {sid}")
         last = dt
-    require(n, f"序列 {sid} 无周期")
+    require(n, "无周期", f"序列 {sid}")
     return n
 
 
@@ -90,7 +101,7 @@ def check_report(db, rid):
     """Validate inside the writer's transaction, before switching op2_head."""
     row = db.execute("SELECT file_name,kind,revision,saved_at,data_as_of,series_count,period_count,"
                      "fact_count FROM op2_report WHERE report_id=?", (rid,)).fetchone()
-    require(row, f"找不到报表版本 {rid}")
+    require(row, "找不到报表版本", f"报表 {rid}")
     name, kind, revision, saved, cutoff, *expected = row
     require(name == NAMES[kind], "文件名与类型不符")
     require(re.fullmatch("[0-9a-f]{32}", revision), "版本号应为32位小写十六进制")
@@ -101,19 +112,19 @@ def check_report(db, rid):
         "SELECT series_id,grain,phase,scope FROM op2_series WHERE report_id=?", (rid,)
     ):
         allowed = next((tables for grains, tables in FAMILIES[family].items() if grain in grains.split()), ())
-        require(allowed and (family != "launch" or phase > 0), f"序列 {sid} 粒度或阶段不符")
+        require(allowed and (family != "launch" or phase > 0), "粒度或阶段不符", f"序列 {sid}")
         members = db.execute("SELECT count(*) FROM op2_member WHERE series_id=?", (sid,)).fetchone()[0]
-        require(members >= 2 if scope == "combined" else not members, f"序列 {sid} 合并成员不符")
+        require(members >= 2 if scope == "combined" else not members, "合并成员不符", f"序列 {sid}")
         counts[0] += 1
         counts[1] += check_periods(db, sid, family, grain)
         for table in FACTS:
             n = db.execute(f"SELECT count(*) FROM op2_{table} WHERE series_id=?", (sid,)).fetchone()[0]
             if not n:
                 continue
-            require(table in allowed, f"序列 {sid} 不应有 {table} 数据")
+            require(table in allowed, f"不应有 {table} 数据", f"序列 {sid}")
             bad = db.execute(f"SELECT 1 FROM op2_{table} JOIN op2_period USING(series_id,period_no) "
                              "WHERE series_id=? AND status<>'observed' LIMIT 1", (sid,)).fetchone()
-            require(not bad, f"序列 {sid} 缺测或未上市周期不应有事实记录")
+            require(not bad, "缺测或未上市周期不应有事实记录", f"序列 {sid}")
             if table == "cancel_day":
                 bad_day = db.execute(
                     "SELECT period_no FROM op2_cancel_day WHERE series_id=? AND "
@@ -121,15 +132,18 @@ def check_report(db, rid):
                     "OR cancelled <> small_cancel + order_cancel) LIMIT 1", (sid,)
                 ).fetchone()
                 if bad_day:
-                    raise ValueError(f"序列 {sid} 周期 {bad_day[0]} 日度退订总数或分项缺失或不符")
+                    raise ContractError("日度退订总数或分项缺失或不符", f"序列 {sid} 周期 {bad_day[0]}")
             counts[2] += n
         if family == "fee":
             for (prices,) in db.execute("SELECT prices_fen_json FROM op2_fee_rank "
                                         "WHERE series_id=? AND prices_fen_json IS NOT NULL", (sid,)):
-                values = json.loads(prices)
+                try:
+                    values = json.loads(prices)
+                except (ValueError, RecursionError) as exc:
+                    raise ContractError("报价 JSON 无效", f"序列 {sid}") from exc
                 require(isinstance(values, list) and values and all(type(x) is int and x >= 0 for x in values),
                         "报价必须是非负整数分数组")
-    require(counts == expected, f"报表 {rid} 序列/周期/事实数与清单不一致，预期 {expected}，实际 {counts}")
+    require(counts == expected, "序列/周期/事实数与清单不一致", f"报表 {rid} 预期 {expected}，实际 {counts}")
     return counts
 
 
