@@ -72,5 +72,39 @@ function Open-PublishDeliveryFolder {
         Start-Process -FilePath $explorer -ArgumentList ('/select,"'+$folder+'"') -WindowStyle Normal -ErrorAction Stop | Out-Null
     } catch {
         Write-Warning '交付文件夹已生成，无法自动打开位置；请按上方完整路径手动打开。'
+        return
+    }
+
+    # Explorer can reuse an existing process. Match the selection, not the launch PID.
+    try {
+        if (-not ('PlanHub.PublishWindow' -as [type])) {
+            Add-Type -Namespace PlanHub -Name PublishWindow -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool IsIconic(System.IntPtr window);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool ShowWindow(System.IntPtr window, int command);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(System.IntPtr window);
+'@
+        }
+        $shell = New-Object -ComObject Shell.Application
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            foreach ($window in $shell.Windows()) {
+                try {
+                    if ($window.FullName -ine $explorer) { continue }
+                    $selection = $window.Document.SelectedItems()
+                    if ($selection.Count -ne 1 -or $selection.Item(0).Path -ine $folder) { continue }
+                    $handle = [IntPtr]$window.HWND
+                    if ([PlanHub.PublishWindow]::IsIconic($handle)) {
+                        [void][PlanHub.PublishWindow]::ShowWindow($handle, 9) # SW_RESTORE
+                    }
+                    if ([PlanHub.PublishWindow]::SetForegroundWindow($handle)) { return }
+                } catch { continue } # A tab may close during enumeration.
+            }
+            Start-Sleep -Milliseconds 150
+        } while ($timer.ElapsedMilliseconds -lt 3000)
+    } catch {
+        Write-Warning '无法将资源管理器切到前台，请从任务栏打开发布目录。'
     }
 }
