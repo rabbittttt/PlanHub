@@ -651,7 +651,10 @@ test('switch to Windows authentication automatically keeps the original port and
   const direct=await fetch(menu,{headers});
   assert.equal(direct.status,401);
   assert.equal(direct.headers.get('www-authenticate'),'Negotiate');
-  assert.equal((await fetch(menu,{headers:{...headers,Authorization:'Negotiate dGVzdA=='}})).status,403);
+  const rejected=await fetch(menu,{headers:{...headers,Authorization:'Negotiate dGVzdA=='}});
+  assert.equal(rejected.status,401);
+  assert.equal(rejected.headers.get('www-authenticate'),'Negotiate');
+  assert.equal((await fetch(menu,{headers:{...headers,Authorization:'Basic dGVzdA=='}})).status,403);
   assert.equal((await fetch(await browserOrigin(live))).status,200);
   await stopNativePreview(live);
   assert.throws(()=>process.kill(ports.windowsEntryPid,0),{code:'ESRCH'});

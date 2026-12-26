@@ -442,7 +442,7 @@ test('HIMA handoff is opt-in, independent of Referer and separate from standalon
   assert.equal(calls.length,2);
 });
 
-test('windowsAuth logs redacted diagnostic reasons without exposing credentials, cookies or accounts',async()=>{
+test('windowsAuth returns retryable 401 on credential denial and logs redacted reasons',async()=>{
   const logs=[];
   const makeResponse=()=>{
     const headers=new Map();
@@ -461,20 +461,42 @@ test('windowsAuth logs redacted diagnostic reasons without exposing credentials,
       if(mode==='missing')return null;
       if(mode==='continue')return ['CONTINUE','dG9rZW4='];
       if(mode==='bad_employee')return ['OK','local-debug'];
+      if(mode==='invalid_base64')return ['DENIED','invalid_base64'];
+      if(mode==='domain_is_machine')return ['DENIED','domain_is_machine'];
+      if(mode==='ok')return ['OK','employee7'];
       return ['DENIED','secret_account_should_not_log value'];
     }
   };
   const auth=windowsAuth(worker,'https://workbench.internal',()=>0,{log:line=>logs.push(line)});
   const secretToken='c2VjcmV0VG9rZW4=';
   const secretCookie='PlanHubWinRound=deadbeefcookie';
-  assert.equal(await auth(makeReq('Basic '+secretToken),makeResponse()),403);
-  assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),403);
+  const badScheme=makeResponse();
+  assert.equal(await auth(makeReq('Basic '+secretToken),badScheme),403);
+  assert.equal(badScheme.headers.get('www-authenticate'),undefined);
+  const sspiRes=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),sspiRes),401);
+  assert.equal(sspiRes.headers.get('www-authenticate'),'Negotiate');
+  assert.equal(sspiRes.headers.get('set-cookie'),undefined);
   mode='local';
-  assert.equal(await auth(makeReq('Negotiate '+secretToken,secretCookie),makeResponse()),403);
+  const localRes=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken,secretCookie),localRes),401);
+  assert.equal(localRes.headers.get('www-authenticate'),'Negotiate');
+  assert.match(localRes.headers.get('set-cookie'),/^PlanHubWinRound=; .*Max-Age=0$/);
   mode='missing';
   assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),503);
   mode='bad_employee';
-  assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),403);
+  const badEmpRes=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),badEmpRes),401);
+  assert.equal(badEmpRes.headers.get('www-authenticate'),'Negotiate');
+  mode='invalid_base64';
+  const badB64Res=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken,secretCookie),badB64Res),403);
+  assert.equal(badB64Res.headers.get('www-authenticate'),undefined);
+  assert.match(badB64Res.headers.get('set-cookie'),/^PlanHubWinRound=; .*Max-Age=0$/);
+  mode='domain_is_machine';
+  const domMachRes=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),domMachRes),403);
+  assert.equal(domMachRes.headers.get('www-authenticate'),undefined);
   mode='continue';
   let cookie;
   for(let i=0;i<5;i++){
@@ -485,18 +507,25 @@ test('windowsAuth logs redacted diagnostic reasons without exposing credentials,
       cookie=res.headers.get('set-cookie').split(';',1)[0];
     }else assert.equal(status,403);
   }
+  mode='ok';
+  const okRes=makeResponse();
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),okRes),'employee7');
+  assert.ok(okRes.headers.get('set-cookie').some(line=>/^PlanHubWinSession=[a-f0-9]{64};/.test(line)));
   assert.deepEqual(logs,[
     '[windows-auth] status=403 reason=bad_auth_scheme:basic phase=initial roundCookie=absent secureCookie=1 dest=empty',
-    '[windows-auth] status=403 reason=sspi_0x8009030c phase=initial roundCookie=absent secureCookie=1 dest=empty',
-    '[windows-auth] status=403 reason=local_machine_account phase=initial roundCookie=unknown secureCookie=1 dest=empty',
+    '[windows-auth] status=401 reason=sspi_0x8009030c phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=401 reason=local_machine_account phase=initial roundCookie=unknown secureCookie=1 dest=empty',
     '[windows-auth] status=503 reason=worker_unavailable phase=initial roundCookie=absent secureCookie=1 dest=empty',
-    '[windows-auth] status=403 reason=invalid_employee phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=401 reason=invalid_employee phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=invalid_base64 phase=initial roundCookie=unknown secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=domain_is_machine phase=initial roundCookie=absent secureCookie=1 dest=empty',
     '[windows-auth] status=403 reason=too_many_rounds phase=continue roundCookie=matched secureCookie=1 dest=empty'
   ]);
   for(const line of logs){
     assert.ok(!line.includes(secretToken));
     assert.ok(!line.includes('deadbeefcookie'));
     assert.ok(!line.includes('local-debug'));
+    assert.ok(!line.includes('employee7'));
   }
 });
 

@@ -638,6 +638,16 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(self.page.locator('#home-title').is_visible())
 
+    def test_standalone_shows_retry_hint_on_401(self):
+        self.status['/config/apps.json'] = 401
+        self.page.reload()
+        boot = self.page.locator('#boot-state')
+        boot.get_by_text('Windows 登录未通过或已取消，请点击“重新加载”或刷新页面重新输入账号密码。').wait_for()
+        del self.status['/config/apps.json']
+        boot.get_by_role('button', name='重新加载').click()
+        self.page.locator('#home-title').wait_for()
+        self.assertTrue(self.page.locator('#app-nav a').first.is_visible())
+
     def test_home_reconciliation_displays_latest_issues_in_source_order(self):
         detail = self.register_reconciliation()
         key = 'sample-group'

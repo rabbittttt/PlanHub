@@ -80,6 +80,12 @@ export function windowsAuth(worker,origin,clock=Date.now,{log=console.warn}={}){
     const prefix=/^([a-z]+)\b/i.exec(value)?.[1]?.toLowerCase();
     return ['basic','ntlm','bearer','digest','negotiate'].includes(prefix)?prefix:'other';
   };
+  const retryableDenial=reason=>
+    reason.startsWith('sspi_0x')||
+    ['local_machine_account','missing_domain_prefix','domain_mismatch',
+      'not_authenticated','anonymous_identity','guest_identity','system_identity',
+      'reserved_account','invalid_employee_format','invalid_employee',
+      'employee_rejected','worker_denied'].includes(reason);
   function report(status,reason,phase,roundCookie,dest){
     log(`[windows-auth] status=${status} reason=${reason} phase=${phase} roundCookie=${roundCookie} secureCookie=${secureCookie} dest=${safeDest(dest)}`);
     return status;
@@ -136,9 +142,16 @@ export function windowsAuth(worker,origin,clock=Date.now,{log=console.warn}={}){
       response.setHeader('Set-Cookie',roundName+'='+id+attributes+'; Max-Age=30');
       return challenge(reply[1]);
     }
-    if(reply[0]!=='OK')return report(403,safeReason(reply[1]),phase,roundCookie,dest);
+    if(reply[0]!=='OK'||!reply[1]||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(reply[1])||reply[1].toLowerCase()==='local-debug'){
+      const reason=reply[0]!=='OK'?safeReason(reply[1]):'invalid_employee';
+      if(pending!==null)response.setHeader('Set-Cookie',roundName+'='+attributes+'; Max-Age=0');
+      if(retryableDenial(reason)){
+        report(401,reason,phase,roundCookie,dest);
+        return challenge();
+      }
+      return report(403,reason,phase,roundCookie,dest);
+    }
     const [,employee,finalToken]=reply;
-    if(!employee||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(employee)||employee.toLowerCase()==='local-debug')return report(403,'invalid_employee',phase,roundCookie,dest);
     if(finalToken)response.setHeader('WWW-Authenticate','Negotiate '+finalToken);
     const key=randomBytes(32).toString('hex');
     sessions.delete(sessionId);

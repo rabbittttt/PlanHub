@@ -578,6 +578,7 @@ async function readRegistry(signal) {
       $('boot-state').replaceChildren(element('h1', '', '工作台未收到服务端登录信息'), retry);
       return false;
     }
+    if (!embedded && response.status === 401) throw new DOMException('Windows 登录未通过或已取消，请点击“重新加载”或刷新页面重新输入账号密码。', 'NotAllowedError');
     if (response.status === 403) throw new DOMException('当前会话未获授权，请重新登录后再试。', 'NotAllowedError');
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
