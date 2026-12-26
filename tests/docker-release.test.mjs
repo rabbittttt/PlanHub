@@ -587,12 +587,21 @@ test('Windows verifier compiles, initializes and accepts only domain employees',
     $ErrorActionPreference='Stop'
     . .\scripts\windows-entry.ps1 -Check
     if([PlanHubWindowsEntry]::Employee('OFFICE\employee7','office') -cne 'employee7'){throw 'Domain account'}
+    if($null -ne [PlanHubWindowsEntry]::EmployeeReason('OFFICE\employee7','office')){throw 'Valid reason'}
     foreach($invalid in 'Other\employee7','OFFICE\LOCAL-DEBUG','employee7','OFFICE\','OFFICE\foo\admin'){
       if([PlanHubWindowsEntry]::Employee($invalid,'OFFICE')){throw $invalid}
     }
+    if([PlanHubWindowsEntry]::EmployeeReason('Other\employee7','OFFICE') -cne 'domain_mismatch'){throw 'domain_mismatch'}
+    if([PlanHubWindowsEntry]::EmployeeReason(($env:COMPUTERNAME+'\employee7'),'OFFICE') -cne 'local_machine_account'){throw 'local_machine_account'}
+    if([PlanHubWindowsEntry]::EmployeeReason('employee7','OFFICE') -cne 'missing_domain_prefix'){throw 'missing_domain_prefix'}
+    if([PlanHubWindowsEntry]::EmployeeReason('OFFICE\LOCAL-DEBUG','OFFICE') -cne 'reserved_account'){throw 'reserved_account'}
+    if([PlanHubWindowsEntry]::EmployeeReason('OFFICE\foo\admin','OFFICE') -cne 'invalid_employee_format'){throw 'invalid_employee_format'}
     $verifier=[PlanHubWindowsEntry]::new('OFFICE')
     $verifier.Dispose()
   `;
   const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',checks],{cwd:root,encoding:'utf8',windowsHide:true});
   assert.equal(result.status,0,result.stderr||result.error?.message);
+  const pipe=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(root,'scripts/windows-entry.ps1')],{cwd:root,encoding:'utf8',windowsHide:true,input:'OFFICE\n'+'a'.repeat(32)+' !!!invalid!!!\n',timeout:30000});
+  assert.equal(pipe.status,0,pipe.stderr||pipe.error?.message);
+  assert.equal(pipe.stdout.trim().split(/\r?\n/).join('|'),'READY|'+'a'.repeat(32)+' DENIED invalid_base64');
 });

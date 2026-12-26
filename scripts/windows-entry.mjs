@@ -54,7 +54,7 @@ export async function launchWindowsEntry(plan,onFailure){
   child.cancel=id=>{if(!failed)child.stdin.write(id+' -\n');};
   child.step=(id,input)=>new Promise(resolve=>{
     if(failed||waiting.size>=256||waiting.has(id))return resolve(null);
-    const timeout=setTimeout(()=>{waiting.delete(id);child.cancel(id);resolve(null);},15000);
+    const timeout=setTimeout(()=>{waiting.delete(id);child.cancel(id);console.warn('[windows-auth] status=503 reason=worker_timeout');resolve(null);},15000);
     waiting.set(id,fields=>{clearTimeout(timeout);waiting.delete(id);resolve(fields);});
     child.stdin.write(id+' '+input+'\n');
   });
@@ -70,9 +70,20 @@ function readCookie(cookies,name){
 
 // A proxy may switch or pool connections. Neither a partial negotiation
 // nor a verified account can be keyed by the upstream socket.
-export function windowsAuth(worker,origin,clock=Date.now){
+export function windowsAuth(worker,origin,clock=Date.now,{log=console.warn}={}){
   const sessions=new Map(), challenges=new Map();
-  const attributes='; Path=/; HttpOnly; '+(origin.startsWith('https:')?'Secure; SameSite=None; Partitioned':'SameSite=Lax');
+  const secureCookie=origin.startsWith('https:')?1:0;
+  const attributes='; Path=/; HttpOnly; '+(secureCookie?'Secure; SameSite=None; Partitioned':'SameSite=Lax');
+  const safeDest=value=>['empty','document','iframe','frame'].includes(value)?value:value?'other':'none';
+  const safeReason=value=>typeof value==='string'&&/^[a-z0-9_:-]{1,64}$/i.test(value)?value:'worker_denied';
+  const authScheme=value=>{
+    const prefix=/^([a-z]+)\b/i.exec(value)?.[1]?.toLowerCase();
+    return ['basic','ntlm','bearer','digest','negotiate'].includes(prefix)?prefix:'other';
+  };
+  function report(status,reason,phase,roundCookie,dest){
+    log(`[windows-auth] status=${status} reason=${reason} phase=${phase} roundCookie=${roundCookie} secureCookie=${secureCookie} dest=${safeDest(dest)}`);
+    return status;
+  }
   function expire(id){
     const round=challenges.get(id);
     if(!round)return;
@@ -103,27 +114,31 @@ export function windowsAuth(worker,origin,clock=Date.now){
       return 401;
     };
     if(!authorization)return challenge();
-    const match=/^Negotiate ([a-z0-9+/]{1,90000}={0,2})$/i.exec(authorization);
-    if(!match)return 403;
     const pending=readCookie(cookies,roundName);
     const previous=challenges.get(pending);
+    const roundCookie=pending===null?'absent':previous?'matched':'unknown';
+    const phase=previous?'continue':'initial';
+    const dest=request.headers['sec-fetch-dest'];
+    const match=/^Negotiate ([a-z0-9+/]{1,90000}={0,2})$/i.exec(authorization);
+    if(!match)return report(403,'bad_auth_scheme:'+authScheme(authorization),phase,roundCookie,dest);
     const id=previous?pending:randomBytes(16).toString('hex');
     if(previous){
       clearTimeout(previous.timer);
       challenges.delete(id);
     }
     const reply=await worker.step(id,match[1]);
-    if(!reply)return 503;
+    if(!reply)return report(503,'worker_unavailable',phase,roundCookie,dest);
     if(reply[0]==='CONTINUE'){
-      if((previous?.count??0)>=4 || challenges.size>=256){worker.cancel(id);return 403;}
+      if((previous?.count??0)>=4 || challenges.size>=256){worker.cancel(id);return report(403,'too_many_rounds',phase,roundCookie,dest);}
       const timer=setTimeout(()=>expire(id),30000);
       timer.unref();
       challenges.set(id,{timer,count:(previous?.count??0)+1});
       response.setHeader('Set-Cookie',roundName+'='+id+attributes+'; Max-Age=30');
       return challenge(reply[1]);
     }
+    if(reply[0]!=='OK')return report(403,safeReason(reply[1]),phase,roundCookie,dest);
     const [,employee,finalToken]=reply;
-    if(reply[0]!=='OK'||!employee||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(employee)||employee.toLowerCase()==='local-debug')return 403;
+    if(!employee||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(employee)||employee.toLowerCase()==='local-debug')return report(403,'invalid_employee',phase,roundCookie,dest);
     if(finalToken)response.setHeader('WWW-Authenticate','Negotiate '+finalToken);
     const key=randomBytes(32).toString('hex');
     sessions.delete(sessionId);

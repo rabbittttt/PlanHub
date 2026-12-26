@@ -63,16 +63,22 @@ function gatewayEmployee(request,config){
 
 // A transparent HTTP forwarder may preserve the external host or rewrite
 // it to the upstream. Neither the host nor a client-supplied header is proof.
-function windowsRequest(request,config){
-  if(!config.previewGatewayOrigin||request.socket.remoteAddress!=='127.0.0.1'||
-     !request.url.startsWith('/')||request.url.startsWith('//'))return false;
+function windowsRequestIssue(request,config){
+  if(!config.previewGatewayOrigin)return 'missing_gateway_origin';
+  if(request.socket.remoteAddress!=='127.0.0.1')return 'non_loopback_peer';
+  if(!request.url.startsWith('/')||request.url.startsWith('//'))return 'invalid_url';
   const h=request.headersDistinct;
+  if(h['x-planhub-user']||h['x-planhub-key'])return 'forged_identity_headers';
   if(h.host?.length!==1||h.origin?.length>1||h.authorization?.length>1||
-    h['sec-fetch-site']?.length>1||h['x-planhub-user']||h['x-planhub-key'])return false;
+    h['sec-fetch-site']?.length>1)return 'duplicate_headers';
   const origins=[config.previewGatewayOrigin,config.publicOrigin];
-  if(!origins.some(value=>new URL(value).host===h.host[0]))return false;
-  if(h.origin&&!origins.includes(h.origin[0]))return false;
-  return ['GET','HEAD'].includes(request.method)||Boolean(h.origin&&h['sec-fetch-site']?.[0]!=='cross-site');
+  if(!origins.some(value=>new URL(value).host===h.host[0]))return 'host_mismatch';
+  if(h.origin&&!origins.includes(h.origin[0]))return 'origin_mismatch';
+  if(!['GET','HEAD'].includes(request.method)&&(!h.origin||h['sec-fetch-site']?.[0]==='cross-site'))return 'cross_site_write';
+  return null;
+}
+function safeHttpMethod(method){
+  return ['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'].includes(method)?method:'OTHER';
 }
 
 // Serve the static shell without a challenge. Registry fetches authenticate in both layouts.
@@ -104,8 +110,11 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
       else actor='local-debug';
     }else if(direct&&!control){
       if(windows){
-        if(!authenticate||!windowsRequest(request,config))actor=null;
-        else {
+        const issue=!authenticate?'no_authenticator':windowsRequestIssue(request,config);
+        if(issue){
+          console.warn('[windows-auth] status=403 reason=%s method=%s',issue,safeHttpMethod(request.method));
+          actor=null;
+        }else {
           if(serveShell&&shellRequest(request)){
             if(hima)request.himaFrame=hima.open(request);
             return serveShell(request,response);

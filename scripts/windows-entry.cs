@@ -45,22 +45,42 @@ public sealed class PlanHubWindowsEntry : IDisposable
             throw new InvalidOperationException("Windows Negotiate is unavailable.");
     }
 
-    public static string Employee(string name, string domain) {
-        if (String.IsNullOrEmpty(name) || String.IsNullOrEmpty(domain) ||
-            String.Equals(domain,Environment.MachineName,StringComparison.OrdinalIgnoreCase) ||
-            !name.StartsWith(domain + "\\", StringComparison.OrdinalIgnoreCase)) return null;
+    public static string EmployeeReason(string name, string domain) {
+        if (String.IsNullOrEmpty(name)) return "empty_identity";
+        if (String.IsNullOrEmpty(domain)) return "empty_domain";
+        if (String.Equals(domain,Environment.MachineName,StringComparison.OrdinalIgnoreCase)) return "domain_is_machine";
+        if (!name.StartsWith(domain + "\\", StringComparison.OrdinalIgnoreCase)) {
+            if (name.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)) return "local_machine_account";
+            if (!name.Contains("\\")) return "missing_domain_prefix";
+            return "domain_mismatch";
+        }
         string id = name.Substring(domain.Length+1);
-        return Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\z")
-            && !String.Equals(id,"local-debug",StringComparison.OrdinalIgnoreCase) ? id : null;
+        if (String.Equals(id,"local-debug",StringComparison.OrdinalIgnoreCase)) return "reserved_account";
+        if (!Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\z")) return "invalid_employee_format";
+        return null;
     }
 
-    string VerifiedEmployee(ref Handle context) {
+    public static string Employee(string name, string domain) {
+        if (EmployeeReason(name,domain)!=null) return null;
+        return name.Substring(domain.Length+1);
+    }
+
+    string VerifiedEmployee(ref Handle context, out string reason) {
         IntPtr token;
-        if(QuerySecurityContextToken(ref context,out token)!=0)return null;
+        int tokenStatus=QuerySecurityContextToken(ref context,out token);
+        if(tokenStatus!=0) {
+            reason=String.Format("query_token_0x{0:x8}", unchecked((uint)tokenStatus));
+            return null;
+        }
         try {
             using(var identity=new WindowsIdentity(token)) {
-                if(!identity.IsAuthenticated || identity.IsAnonymous || identity.IsGuest || identity.IsSystem)return null;
-                return Employee(identity.Name,domain);
+                if(!identity.IsAuthenticated) { reason="not_authenticated"; return null; }
+                if(identity.IsAnonymous) { reason="anonymous_identity"; return null; }
+                if(identity.IsGuest) { reason="guest_identity"; return null; }
+                if(identity.IsSystem) { reason="system_identity"; return null; }
+                string employee=Employee(identity.Name,domain);
+                reason=employee==null ? (EmployeeReason(identity.Name,domain) ?? "employee_rejected") : null;
+                return employee;
             }
         } finally {CloseHandle(token);}
     }
@@ -81,8 +101,11 @@ public sealed class PlanHubWindowsEntry : IDisposable
         Buffer result=new Buffer();
         try {
             if(input=="-")return null;
-            if(input.Length>90000 || pending.Count>=256)return "DENIED";
-            byte[] bytes=Convert.FromBase64String(input);
+            if(input.Length>90000)return "DENIED token_too_large";
+            if(pending.Count>=256)return "DENIED pending_limit";
+            byte[] bytes;
+            try {bytes=Convert.FromBase64String(input);}
+            catch(FormatException) {return "DENIED invalid_base64";}
             if(hasPrevious)previous=Pointer(context);
             data=Marshal.AllocHGlobal(bytes.Length);
             Marshal.Copy(bytes,0,data,bytes.Length);
@@ -95,7 +118,7 @@ public sealed class PlanHubWindowsEntry : IDisposable
             int status=AcceptSecurityContext(ref credential,previous,ref request,Connection|AllocateMemory,
                 0x10,out next,ref reply,out attributes,out expiry);
             result=(Buffer)Marshal.PtrToStructure(outgoing,typeof(Buffer));
-            if(status!=0 && status!=ContinueNeeded)return "DENIED";
+            if(status!=0 && status!=ContinueNeeded)return String.Format("DENIED sspi_0x{0:x8}", unchecked((uint)status));
             context=next;
             string extra="";
             if(result.Size>0) {
@@ -107,8 +130,9 @@ public sealed class PlanHubWindowsEntry : IDisposable
                 pending.Add(id,context);
                 return "CONTINUE"+extra;
             }
-            string employee=VerifiedEmployee(ref context);
-            return employee==null ? "DENIED" : "OK "+employee+extra;
+            string reason;
+            string employee=VerifiedEmployee(ref context,out reason);
+            return employee==null ? "DENIED "+(reason ?? "employee_rejected") : "OK "+employee+extra;
         } finally {
             if(!pending.ContainsKey(id) && (context.Lower!=IntPtr.Zero || context.Upper!=IntPtr.Zero))
                 DeleteSecurityContext(ref context);
@@ -135,7 +159,7 @@ public sealed class PlanHubWindowsEntry : IDisposable
             if(fields.Length!=2 || !Regex.IsMatch(fields[0],@"\A[a-f0-9]{32}\z"))return;
             string answer;
             try {answer=Step(fields[0],fields[1]);}
-            catch(Exception) {answer="DENIED";}
+            catch(Exception) {answer="DENIED exception";}
             if(answer!=null) {
                 Console.WriteLine(fields[0]+" "+answer);
                 Console.Out.Flush();

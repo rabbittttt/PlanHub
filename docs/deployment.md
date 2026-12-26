@@ -171,7 +171,7 @@ Windows 试运行直接读取 B 的 `planhub-runtime/`。正式部署时，Docke
 休眠后重新访问时，独立窗口遇到配置请求 403 会自动重试一次。HIMA 内嵌页收到会话过期标记后，通过同源入口重新获取票据、绑定当前工号并重读应用权限。临时路径变更时重新加载应用，未保存内容可能丢失。不会自动重放写入请求。
 
 - 独立窗口出现 401 或持续弹登录框时，核对域策略和转发。内嵌页受跨站 Cookie 限制，独立窗口的会话可能无法复用。需要直接沿用 HIMA 登录时，按[内嵌工作台](#hima-manager-内嵌工作台)配置。
-- 403 时检查 Windows 域、外部地址、工号和授权名单。503 或启动失败时查 `planhub-runtime/logs/launcher/stderr.log`。身份核验失败不会改用 B 机启动账号。
+- 403 时检查 Windows 域、外部地址、工号和授权名单。503 或启动失败时查 `planhub-runtime/logs/launcher/stderr.log`。认证拒绝（403/503）会在同一日志写入脱敏的 `[windows-auth]` 记录（含阶段、握手 Cookie 状态 `roundCookie`、原因码或 SSPI 状态码，不含密码、Token 或工号），常见值包括 `local_machine_account`（本机账户而非域账户）、`domain_mismatch`（域前缀与 `windowsPreviewDomain` 不符）、`sspi_0x8009030c`（Windows 拒绝凭据）、`roundCookie=absent/unknown`（握手 Cookie 未回传或已失效）。身份核验失败不会改用 B 机启动账号。
 - **stop-preview.cmd** 停止工作台和随包的核验进程，不操作独立转发程序。若需回退，先停新包，恢复原配置，确认数据兼容后再启动旧包。
 
 ## 第四步 由同事在 B 启动 Docker 正式服务

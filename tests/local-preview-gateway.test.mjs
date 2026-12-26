@@ -441,3 +441,86 @@ test('HIMA handoff is opt-in, independent of Referer and separate from standalon
   assert.equal((await get(menu)).status,401);
   assert.equal(calls.length,2);
 });
+
+test('windowsAuth logs redacted diagnostic reasons without exposing credentials, cookies or accounts',async()=>{
+  const logs=[];
+  const makeResponse=()=>{
+    const headers=new Map();
+    return {setHeader:(k,v)=>headers.set(k.toLowerCase(),v),headers};
+  };
+  const makeReq=(auth,cookie,dest='empty')=>({
+    method:'GET',url:'/config/apps.json',
+    headers:{'x-planhub-login':'windows','sec-fetch-dest':dest,...(auth?{authorization:auth}:{}),...(cookie?{cookie}:{})}
+  });
+  let mode='sspi';
+  const worker={
+    cancel(){},
+    async step(){
+      if(mode==='sspi')return ['DENIED','sspi_0x8009030c'];
+      if(mode==='local')return ['DENIED','local_machine_account'];
+      if(mode==='missing')return null;
+      if(mode==='continue')return ['CONTINUE','dG9rZW4='];
+      if(mode==='bad_employee')return ['OK','local-debug'];
+      return ['DENIED','secret_account_should_not_log value'];
+    }
+  };
+  const auth=windowsAuth(worker,'https://workbench.internal',()=>0,{log:line=>logs.push(line)});
+  const secretToken='c2VjcmV0VG9rZW4=';
+  const secretCookie='PlanHubWinRound=deadbeefcookie';
+  assert.equal(await auth(makeReq('Basic '+secretToken),makeResponse()),403);
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),403);
+  mode='local';
+  assert.equal(await auth(makeReq('Negotiate '+secretToken,secretCookie),makeResponse()),403);
+  mode='missing';
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),503);
+  mode='bad_employee';
+  assert.equal(await auth(makeReq('Negotiate '+secretToken),makeResponse()),403);
+  mode='continue';
+  let cookie;
+  for(let i=0;i<5;i++){
+    const res=makeResponse();
+    const status=await auth(makeReq('Negotiate '+secretToken,cookie),res);
+    if(i<4){
+      assert.equal(status,401);
+      cookie=res.headers.get('set-cookie').split(';',1)[0];
+    }else assert.equal(status,403);
+  }
+  assert.deepEqual(logs,[
+    '[windows-auth] status=403 reason=bad_auth_scheme:basic phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=sspi_0x8009030c phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=local_machine_account phase=initial roundCookie=unknown secureCookie=1 dest=empty',
+    '[windows-auth] status=503 reason=worker_unavailable phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=invalid_employee phase=initial roundCookie=absent secureCookie=1 dest=empty',
+    '[windows-auth] status=403 reason=too_many_rounds phase=continue roundCookie=matched secureCookie=1 dest=empty'
+  ]);
+  for(const line of logs){
+    assert.ok(!line.includes(secretToken));
+    assert.ok(!line.includes('deadbeefcookie'));
+    assert.ok(!line.includes('local-debug'));
+  }
+});
+
+test('Windows gateway logs redacted request rejection reasons',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  config.previewGatewayOrigin='http://192.0.2.9:4173';
+  config.windowsPreviewDomain='EXAMPLE';
+  const {port}=await fixture(t,config,()=>401);
+  const warnings=[];
+  const original=console.warn;
+  console.warn=(...args)=>warnings.push(args.join(' '));
+  t.after(()=>{console.warn=original;});
+  assert.equal((await request(port,{url:'/config/apps.json',headers:{Host:'evil.example'}})).status,403);
+  assert.equal((await request(port,{url:'/config/apps.json',headers:{Host:'192.0.2.9:4173','X-PlanHub-User':'alice'}})).status,403);
+  assert.equal((await request(port,{url:'/config/apps.json',headers:{Host:'192.0.2.9:4173',Origin:'http://evil.example'}})).status,403);
+  const matched=warnings.filter(line=>line.startsWith('[windows-auth]'));
+  assert.deepEqual(matched,[
+    '[windows-auth] status=403 reason=%s method=%s host_mismatch GET',
+    '[windows-auth] status=403 reason=%s method=%s forged_identity_headers GET',
+    '[windows-auth] status=403 reason=%s method=%s origin_mismatch GET'
+  ]);
+  for(const line of matched){
+    assert.ok(!line.includes('evil.example'));
+    assert.ok(!line.includes('alice'));
+  }
+});
