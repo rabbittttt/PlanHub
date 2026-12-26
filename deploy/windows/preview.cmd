@@ -2,7 +2,5 @@
 setlocal
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0deployment-log.ps1" preview %*
 set "result=%errorlevel%"
-if not "%result%"=="0" (pause) else (
-  timeout /t 3 /nobreak >nul
-)
+if not "%result%"=="0" (pause)
 endlocal & exit /b %result%
