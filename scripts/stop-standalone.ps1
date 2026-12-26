@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([switch]$ListOnly, [string]$Root)
+param([switch]$ListOnly, [string]$Root, [switch]$ReportEmpty)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
@@ -222,6 +222,11 @@ try {
     }
     Write-Host ("检查完成。{0} {1} 个独立进程，保留 {2} 个托管进程，需核对 {3} 项。" -f $action,$affected,$preserved,$uncertain)
     if ($uncertain) { exit 2 }
+    # Let the CMD launcher pause without treating an empty result as a failure.
+    if ($ReportEmpty -and !$affected) {
+        Write-Host '没有需要停止的独立网页。'
+        exit 3
+    }
     exit 0
 } catch {
     Write-Error -ErrorAction Continue "检查独立网页时失败：$_"

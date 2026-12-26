@@ -130,14 +130,14 @@ class StopStandaloneTest(unittest.TestCase):
             "schemaVersion": 1, "portal": 1, "applications": {"fixture": foreign_port},
         })
 
-        def run_stop(*extra):
+        def run_stop(*extra, expected=0):
             result = subprocess.run(
                 [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                  str(SCRIPT), "-Root", str(root), *extra],
                 capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             output = (result.stdout + result.stderr).decode("utf-8", "replace")
-            self.assertEqual(result.returncode, 0, output)
+            self.assertEqual(result.returncode, expected, output)
             return output
 
         def health(port):
@@ -152,6 +152,7 @@ class StopStandaloneTest(unittest.TestCase):
         target.wait(timeout=10)
         relative.wait(timeout=10)
         repeat = run_stop()
+        self.assertIn("没有需要停止的独立网页", run_stop("-ReportEmpty", expected=3))
         for output in (preview, stopped, repeat):
             self.assertIn("未启动网页：未发现可确认的独立监听进程。", output)
             self.assertIn("静态报表：静态入口，无独立应用服务。", output)
