@@ -56,6 +56,11 @@
             <a class="reconciliation-link" href="#/app/sop" hidden>前往 SOP管理</a>
             <button class="secondary-button reconciliation-retry" type="button" hidden>重试</button>
           </header>
+          <div class="risk-filters" hidden>
+            <select aria-label="品牌"></select>
+            <select aria-label="异常类型"></select>
+            <span aria-live="polite"></span>
+          </div>
           <ul id="reconciliation-issues" hidden></ul>
           <button class="reconciliation-toggle" type="button" aria-controls="reconciliation-issues" aria-expanded="false" hidden></button>
         </section>

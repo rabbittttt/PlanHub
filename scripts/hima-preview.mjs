@@ -34,8 +34,10 @@ export function createHimaPreview(appIds,allows,clock=Date.now){
     // nor Fetch Metadata. A shell ticket alone never selects an account.
     // The portal distinguishes an embedded window from direct navigation.
     const dest=req.headers['sec-fetch-dest'];
+    const refresh=dest==='empty' && req.headers['sec-fetch-site']==='same-origin' &&
+      req.headers['x-planhub-hima-refresh']==='1';
     if(req.method!=='GET'||!/^\/(?:index\.html)?(?:\?|$)/.test(req.url)||
-       (dest!==undefined && dest!=='iframe' && dest!=='frame'))return null;
+       (dest!==undefined && dest!=='iframe' && dest!=='frame' && !refresh))return null;
     const now=clock();
     for(const [key,frame] of frames)if(frame.until<=now)close(key,frame);
     if(frames.size>=4096){
@@ -92,7 +94,10 @@ export function createHimaPreview(appIds,allows,clock=Date.now){
     const key=req.headers['x-planhub-hima-session'];
     if(key!==undefined){
       const frame=sessions.get(key);
-      if(!frame||frame.until<=clock())return null;
+      if(!frame||frame.until<=clock()){
+        if(req.method==='GET' && req.url==='/config/apps.json')res.setHeader('PlanHub-Session','hima-expired');
+        return null;
+      }
       if(req.url==='/config/apps.json'&&req.method==='GET'){
         res.setHeader('PlanHub-Hima-Paths',JSON.stringify(pathsFor(frame)));
       }else if(req.url!=='/api/planhub/access')return null;

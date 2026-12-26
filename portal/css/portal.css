@@ -104,6 +104,12 @@ main{grid-column:2;min-width:0}
 .reconciliation-status[data-tone="error"]{background:var(--red-soft);color:var(--red);font-weight:600}
 .reconciliation-link{font-size:var(--type-note);font-weight:600;color:var(--accent-hover);padding:4px 2px;transition:color 160ms ease}
 .reconciliation-link:hover{color:var(--accent);text-decoration:underline}
+.risk-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;color:var(--muted);font-size:13px}
+.risk-filters select{min-width:0;max-width:100%;height:var(--control-height);padding:0 10px;border-radius:var(--control-radius);border:1px solid var(--control-border);background:var(--surface);color:var(--ink);font:inherit;cursor:pointer}
+.risk-filters select:hover{border-color:var(--control-hover)}
+.risk-filters select:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.issue-brand{color:var(--accent-hover);background:var(--accent-soft);font-size:var(--type-note);font-weight:600;padding:2px 8px;border-radius:7px}
+@container (max-width:640px){.risk-filters select{min-height:44px}}
 #reconciliation-issues{list-style:none;margin:12px 0 0;padding:0}
 #reconciliation-issues li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:2px 18px;border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}
 .issue-title-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;grid-column:1;grid-row:1}

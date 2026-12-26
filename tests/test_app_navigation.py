@@ -174,6 +174,16 @@ class AppNavigationTests(unittest.TestCase):
                 self.assertEqual(frame.evaluate('document.referrer'), '')
             send(r'TEST\OWNER', 0)
             manage = frame.locator('#access-manage')
+            manage.wait_for()
+            expired = []
+            page.on('response', lambda response: expired.append(response.status)
+                    if response.headers.get('planhub-session') == 'hima-expired' else None)
+            server.stdin.write('sleep\n')
+            server.stdin.flush()
+            self.assertEqual(server.stdout.readline().strip(), 'awake')
+            with page.expect_response(lambda r: r.url.endswith('/config/apps.json') and r.status == 200, timeout=5000):
+                frame.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            self.assertEqual(expired, [403])
             manage.click()
             dialog = frame.get_by_role('dialog', name='权限管理')
             search = dialog.get_by_role('searchbox')
@@ -581,6 +591,52 @@ class AppNavigationTests(unittest.TestCase):
         self.assertEqual(batch.locator('span span').all_inner_texts(),
                          ['2026-12 至 2027-01', '2027-03 至 2027-04', '2027-07'])
         self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth'))
+
+    def test_reconciliation_brand_type_filters(self):
+        path = self.register_reconciliation()
+        self.json_responses[path] = {'week_of': '2026-12-07', 'months': ['2026-12'], 'result': {
+            'groups': [{'key': 'a', 'model': '智界 R7', 'period': '2026-12'},
+                       {'key': 'b', 'model': '享界 S9', 'period': '2026-12'}],
+            'issues': [
+                dict(category='risk', type='sop_weekly_missing', title='智界 · SOP计划',
+                     detail='本周计划未维护', severity='error'),
+                dict(category='risk', type='supply_gap', group_key='a', title='供应缺口',
+                     detail='供应计划低于需求', severity='warning'),
+                dict(category='risk', type='supply_gap', group_key='b', title='供应缺口',
+                     detail='供应计划需核对', severity='error'),
+                dict(category='risk', type='new', title='新增指标', detail='未分类记录')
+            ]}}
+        self.page.reload()
+        panel = self.page.locator('#reconciliation-panel')
+        brand = panel.get_by_label('品牌', exact=True)
+        kind = panel.get_by_label('异常类型', exact=True)
+        panel.get_by_text('4 项业务风险').wait_for()
+        brand.select_option(label='智界')
+        self.assertEqual(panel.locator('li').count(), 2)
+        kind.select_option(label='供应缺口')
+        self.assertIn('供应计划低于需求', panel.inner_text())
+        self.assertEqual(panel.locator('li').count(), 1)
+        brand.select_option(label='未标明品牌')
+        self.assertIn('新增指标', panel.inner_text())
+        brand.select_option(label='全部品牌')
+        self.assertEqual(panel.locator('li').count(), 3)
+
+    def test_standalone_retries_registry_once_after_wake(self):
+        self.config['platform']['accessScope'] = 'unchanged'
+        self.page.reload()
+        self.page.locator('#home-title').wait_for()
+        calls = []
+        def wake(route):
+            calls.append(route.request.url)
+            if len(calls) == 1:
+                route.fulfill(status=403)
+            else:
+                route.continue_()
+        self.page.route('**/config/apps.json', wake)
+        with self.page.expect_response(lambda r: r.url.endswith('/config/apps.json') and r.status == 200, timeout=5000):
+            self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(self.page.locator('#home-title').is_visible())
 
     def test_home_reconciliation_displays_latest_issues_in_source_order(self):
         detail = self.register_reconciliation()

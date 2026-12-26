@@ -49,6 +49,22 @@ const bootstrap = document.querySelector('meta[name="planhub-hima"]');
 bootstrap?.remove();
 const hima = embedded && bootstrap;
 let himaSequence = 0, himaSession = null;
+// A sleeping tab can outlive both its shell ticket and the per-app routes.
+// Fetch the same public shell without navigating or waiting for another parent message.
+async function renewHima(employee, signal) {
+  const shell = await fetch('./index.html', {
+    headers:{'X-PlanHub-Hima-Refresh':'1'}, mode:'same-origin', credentials:'omit',
+    cache:'no-store', redirect:'error', signal
+  });
+  if (!shell.ok) throw new Error('工作台会话更新失败');
+  const ticket = new DOMParser().parseFromString(await shell.text(), 'text/html')
+    .querySelector('meta[name="planhub-hima"]')?.content;
+  signal.throwIfAborted();
+  if (!/^[a-f0-9]{48}$/.test(ticket)) throw new Error('请重新打开 HIMA 中的工作台');
+  hima.content = ticket;
+  await bindHima(employee, signal);
+}
+
 const sessionHeaders = () => hima ? {'X-PlanHub-Hima-Session':himaSession} : {};
 async function bindHima(employee, signal) {
   const response = await fetch('./api/planhub/hima', {
@@ -536,11 +552,22 @@ async function readRegistry(signal) {
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
     if (hima && !himaSession) await bindHima(account.reportedAccount, timeout);
     if (signal.aborted) return false;
-    const response = await fetch('./config/apps.json', {
+    const readConfig = () => fetch('./config/apps.json', {
       // Only standalone navigation may initiate a Windows challenge.
       headers: embedded ? sessionHeaders() : { 'X-PlanHub-Login': 'windows' },
       cache: 'no-store', redirect: 'error', signal: timeout
     });
+    let response = await readConfig();
+    if (signal.aborted) return false;
+    if (response.status === 403 && hima && response.headers.get('PlanHub-Session') === 'hima-expired') {
+      transient = false;
+      await renewHima(account.reportedAccount, timeout);
+      if (signal.aborted) return false;
+      response = await readConfig();
+    } else if (response.status === 403 && !embedded && config) {
+      // A standalone Windows session may need a fresh negotiation after wake.
+      response = await readConfig();
+    }
     if (signal.aborted) return false;
     transient = response.status >= 500;
     if (embedded && response.status === 401 && response.headers.get('PlanHub-Session') === 'required') {
@@ -551,6 +578,7 @@ async function readRegistry(signal) {
       $('boot-state').replaceChildren(element('h1', '', '工作台未收到服务端登录信息'), retry);
       return false;
     }
+    if (response.status === 403) throw new DOMException('当前会话未获授权，请重新登录后再试。', 'NotAllowedError');
     if (!response.ok) throw new Error('配置请求失败（HTTP ' + response.status + '）');
     const next = validateConfig(await response.json());
     if (signal.aborted) return false;
@@ -571,7 +599,9 @@ async function readRegistry(signal) {
       $('boot-state').replaceChildren(element('h1', '', '等待匹配的门户账号'));
       return false;
     }
-    if (config && next.platform.accessScope === config.platform.accessScope) {
+    const sameRoutes = !hima || next.apps.every(app =>
+      config?.apps.some(previous => previous.id === app.id && previous.url === app.url));
+    if (config && sameRoutes && next.platform.accessScope === config.platform.accessScope) {
       if ($('boot-state').hidden) return true;
       $('app-nav').hidden = false;
       setHomeAccess(config.platform.canAccessHome);
@@ -619,7 +649,7 @@ async function readRegistry(signal) {
       $('boot-state').hidden = false;
     } else if (config) clearWorkspace();
     const title = element('h1', '', '工作空间暂时无法加载');
-    const hint = element('p', '', location.protocol === 'file:' ? '请通过本地预览服务或 IIS 地址打开门户，不要直接双击 HTML 文件。' : `请检查应用配置后重试。${error.message}`);
+    const hint = element('p', '', error.name === 'NotAllowedError' ? error.message : location.protocol === 'file:' ? '请通过本地预览服务或 IIS 地址打开门户，不要直接双击 HTML 文件。' : `请检查应用配置后重试。${error.message}`);
     const retry = element('button', 'primary-button', '重新加载');
     retry.addEventListener('click', () => retain ? refreshRegistry() : location.reload());
     $('boot-state').replaceChildren(title, hint, retry);

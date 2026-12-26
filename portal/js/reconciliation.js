@@ -42,12 +42,30 @@ function renderBatch(batch, week, months) {
   batch.append(periods);
 }
 
+// Older home reports carry the brand in the model label or the weekly title.
+function classify(issue, group) {
+  const weekly = issue.type === 'sop_weekly_missing';
+  const model = group?.model?.trim() || '';
+  const brand = issue.brand || group?.brand || (weekly
+    ? issue.title.match(/^(.+?)\s*·\s*SOP计划$/)?.[1]
+    : model.match(/^(\S+界)\s+/)?.[1]);
+  return {
+    brand: brand || '未标明品牌',
+    type: issue.type || issue.title,
+    label: issue.type_label || (weekly ? '本周计划未维护' : issue.title),
+    context: [model, group?.period].filter(Boolean).join(' · ')
+  };
+}
+
 export function createReconciliationPanel(panel, sop, onDenied) {
   const find = selector => panel.querySelector(selector);
   const status = find('[role="status"]');
   const batch = find('.reconciliation-batch');
   const link = find('.reconciliation-link');
   const list = find('ul');
+  const filters = find('.risk-filters');
+  const [brand, type] = filters.querySelectorAll('select');
+  const count = filters.querySelector('span');
   const toggle = find('[aria-expanded]');
   const retry = find('.reconciliation-retry');
   let request, rows = [], expanded = false, loadedAccount = null;
@@ -70,15 +88,44 @@ export function createReconciliationPanel(panel, sop, onDenied) {
     status.classList.toggle('has-issues', tone === 'warn');
   }
 
+  function options(select, label, choices) {
+    select.hidden = choices.size < 2;
+    if (select.hidden) {
+      if (select.options.length) select.replaceChildren();
+      return;
+    }
+    const entries = [['', label], ...choices];
+    if (select.options.length === entries.length && entries.every(([value, text], i) =>
+      select.options[i].value === value && select.options[i].text === text)) return;
+    const previous = select.value;
+    select.replaceChildren(...entries.map(([value, text]) => new Option(text, value)));
+    select.value = choices.has(previous) ? previous : '';
+  }
+
   function renderRows() {
+    const brands = new Map(rows.map(row => [row.brand, row.brand]));
+    options(brand, '全部品牌', brands);
+    const selected = rows.filter(row => !brand.value || row.brand === brand.value);
+    const types = new Map(selected.map(row => [row.type, row.label]));
+    options(type, '全部异常类型', types);
+    const visible = selected.filter(row => !type.value || row.type === type.value);
+    filters.hidden = brands.size < 2 && types.size < 2;
+    count.textContent = brand.value || type.value ? '匹配 ' + visible.length + ' 项' : '';
+    if (visible.length <= previewCount) expanded = false;
     const items = document.createDocumentFragment();
-    for (const row of expanded ? rows : rows.slice(0, previewCount)) {
+    for (const row of expanded ? visible : visible.slice(0, previewCount)) {
       const item = document.createElement('li');
       if (row.severity) item.dataset.severity = row.severity;
       const titleRow = document.createElement('div');
       titleRow.className = 'issue-title-row';
       const title = document.createElement('strong');
-      title.textContent = row.title;
+      title.textContent = row.label;
+      if (row.brand !== '未标明品牌') {
+        const mark = document.createElement('span');
+        mark.className = 'issue-brand';
+        mark.textContent = row.brand;
+        titleRow.append(mark);
+      }
       titleRow.append(title);
       if (severityLabels[row.severity]) {
         const badge = document.createElement('span');
@@ -90,7 +137,8 @@ export function createReconciliationPanel(panel, sop, onDenied) {
       if (row.context) {
         const context = document.createElement('span');
         context.className = 'issue-context';
-        context.textContent = row.context;
+        context.textContent = row.context.startsWith(row.brand + ' ')
+          ? row.context.slice(row.brand.length + 1) : row.context;
         item.append(context);
       }
       const detail = document.createElement('p');
@@ -100,9 +148,9 @@ export function createReconciliationPanel(panel, sop, onDenied) {
     }
     list.replaceChildren(items);
     list.hidden = !rows.length;
-    toggle.hidden = rows.length <= previewCount;
+    toggle.hidden = visible.length <= previewCount;
     toggle.setAttribute('aria-expanded', String(expanded));
-    toggle.textContent = expanded ? '收起' : `展开其余 ${Math.max(0, rows.length - previewCount)} 项`;
+    toggle.textContent = expanded ? '收起' : `展开其余 ${Math.max(0, visible.length - previewCount)} 项`;
   }
 
   function clearDisplay() {
@@ -191,10 +239,9 @@ export function createReconciliationPanel(panel, sop, onDenied) {
         const group = groups.get(issue.group_key);
         const severity = issue.severity === 'error' || issue.severity === 'warning' ? issue.severity : '';
         return {
-          title: issue.title,
+          ...classify(issue, group),
           detail: issue.detail,
-          severity,
-          context: group ? [group.model, group.period].filter(Boolean).join(' · ') : ''
+          severity
         };
       });
       if (accountChanged) expanded = false;
@@ -230,6 +277,7 @@ export function createReconciliationPanel(panel, sop, onDenied) {
     }
   }
 
+  filters.addEventListener('change', () => { expanded = false; renderRows(); });
   toggle.addEventListener('click', () => { expanded = !expanded; renderRows(); });
   retry.addEventListener('click', refresh);
   return { refresh, hide };

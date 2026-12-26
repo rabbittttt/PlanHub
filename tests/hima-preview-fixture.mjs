@@ -27,10 +27,19 @@ const config={schemaVersion:1,publicOrigin:LOCAL_PREVIEW_ORIGIN,port:4173,listen
   accountParentOrigin:parentOrigin,himaPostMessage:true,windowsPreviewDomain:'TEST',
   preview:{mode:'direct',schemaVersion:1,user:'TEST\\launcher',sourceDirectory:root,createdAt:new Date().toISOString()},
   accessAdmins:['owner'],appAccess:[{accounts:['owner'],apps:[app.id]}]};
+const clock = Date.now;
+let elapsed = 0;
+Date.now = () => clock() + elapsed;
 const portal=createContainerPortal(payload,{planhub:{port:4173},[app.id]:{port:child.address().port}},config,{root});
+Date.now = clock;
 const gateway=await startLocalPreviewPortal(portal,config,{port:0,host:'127.0.0.1',authenticate:()=>401});
 config.previewGatewayOrigin='http://127.0.0.1:'+gateway.address().port;
 console.log(config.previewGatewayOrigin);
+process.stdin.on('data', () => {
+  // Advance the gateway's clock past the initial ticket lifetime.
+  elapsed += 9 * 3600000;
+  console.log('awake');
+});
 process.stdin.resume();
 process.stdin.on('end',()=>{
   gateway.close();
