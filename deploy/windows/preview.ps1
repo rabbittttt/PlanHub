@@ -7,7 +7,8 @@ param(
     [ValidateSet('Keep','Refresh')][string]$UpdateMode='Keep',
     [switch]$ChooseUpdate,
     [switch]$OpenBrowser,
-    [string]$SourceDirectory=''
+    [string]$SourceDirectory='',
+    [switch]$ReportBrowserUrl
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -70,13 +71,13 @@ function Open-ReadyPreview {
     }
     $url='http://127.0.0.1:'+$browserPort+'/?preview='+$version
     Write-Host ('当前试运行包：'+(Split-Path -Leaf $package))
+    if($ReportBrowserUrl){
+        Write-Host ("PLANHUB_READY_URL=" + $url)
+        return
+    }
     Write-Host $url
     if($OpenBrowser){
-        try{
-            # Let the desktop open the URL without inheriting the deployment log pipe.
-            Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList $url
-        }
-        catch{Write-Warning '试运行已就绪。请复制上方地址到浏览器打开。'}
+        Start-Process -FilePath $url -ErrorAction Stop
     }
 }
 function Snapshot-Contract($State,$Manifest,[string]$Runtime){

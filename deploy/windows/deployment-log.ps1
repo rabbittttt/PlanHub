@@ -78,7 +78,7 @@ function Write-DeploymentLine([string]$text) {
 $child = switch ($Operation) {
     'publish'      { @('deploy/Publish-App.ps1') }
     'prepare'      { @('deploy.ps1','-Action','Prepare') }
-    'preview'      { @('preview.ps1','-Action','Start','-OpenBrowser') }
+    'preview'      { @('preview.ps1','-Action','Start','-ReportBrowserUrl') }
     'stop-preview' { @('preview.ps1','-Action','Stop') }
     'build-docker' { @('build-docker.ps1') }
     'start-docker' { @('deploy.ps1','-Action','Start') }
@@ -93,11 +93,32 @@ try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     if ($writer) { Write-Host ($logLabel+'：'+$writer.BaseStream.Name) }
     Write-DeploymentLine ("开始：$Operation   "+$directoryLabel+'：'+$package)
+    $previewUrl = $null
     # Keep stderr records as text, including those printed before a native exit.
     & "$PSHOME\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File @child @forward 2>&1 |
-        ForEach-Object { Write-DeploymentLine $_.ToString() }
+        ForEach-Object {
+            $line = $_.ToString()
+            if ($Operation -eq 'preview' -and $line -cmatch '^PLANHUB_READY_URL=(http://127\.0\.0\.1:[0-9]{1,5}/\?preview=[0-9a-f]{16})$') {
+                $previewUrl = $Matches[1]
+                Write-DeploymentLine "后台已就绪，管理地址 $previewUrl"
+            } else {
+                Write-DeploymentLine $line
+            }
+        }
     $result = $LASTEXITCODE
+    # Open only after the child has closed the deployment lock and the output pipe.
+    if ($Operation -eq 'preview' -and $result -eq 0) {
+        if (!$previewUrl) { throw '试运行未返回管理地址，请查看上方日志。' }
+        Write-DeploymentLine '启动脚本已退出，正在调用默认浏览器。'
+        try {
+            Start-Process -FilePath $previewUrl -ErrorAction Stop
+            Write-DeploymentLine '已向默认浏览器发送打开请求。'
+        } catch {
+            throw "后台已就绪，浏览器调用失败。请手动打开 $previewUrl。$($_.Exception.Message)"
+        }
+    }
 } catch {
+    $result = 1
     Write-DeploymentLine $_.Exception.Message
 } finally {
     Write-DeploymentLine ('完成：{0}   exitCode={1}   耗时 {2:N1} 秒' -f $Operation,$result,$started.Elapsed.TotalSeconds)

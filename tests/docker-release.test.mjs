@@ -415,8 +415,8 @@ test('preview.cmd preserves the native preflight error and exit code even when r
   await mkdir(delivery);await mkdir(runtime);await mkdir(temp);
   for(const name of ['preview.cmd','deployment-log.ps1'])await cp(path.join(root,'deploy/windows',name),path.join(delivery,name));
   // A valid PowerShell fixture calls an actual native executable and fails before any worker is launched.
-  await writeFile(path.join(delivery,'preview.ps1'),`\ufeffparam([string]$Action,[switch]$OpenBrowser,[string]$UpdateMode)
-if ($Action -ne 'Start' -or !$OpenBrowser -or $UpdateMode -ne 'private-argument-value') {exit 43}
+  await writeFile(path.join(delivery,'preview.ps1'),`\ufeffparam([string]$Action,[switch]$ReportBrowserUrl,[string]$UpdateMode)
+if ($Action -ne 'Start' -or !$ReportBrowserUrl -or $UpdateMode -ne 'private-argument-value') {exit 43}
 Write-Host '正在检查测试发布包'
 & node.exe (Join-Path $PSScriptRoot 'fixture.mjs')
 exit $LASTEXITCODE
