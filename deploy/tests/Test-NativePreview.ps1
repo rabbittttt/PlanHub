@@ -57,7 +57,10 @@ Put (Join-Path $source 'data/sop/sop.sqlite3') 'fixture saved plan bytes'
 $entry=Join-Path $package 'preview.ps1'
 function docker {throw 'Native preview must not invoke Docker.'}
 $opened=[System.Collections.Generic.List[string]]::new()
-function Start-Process([string]$FilePath){$opened.Add($FilePath)}
+function Start-Process([string]$FilePath,[string]$ArgumentList){
+    if($FilePath -ne (Join-Path $env:SystemRoot 'explorer.exe')){throw 'Expected desktop browser handoff'}
+    $opened.Add($ArgumentList)
+}
 try{
     $originalConfig=(Get-FileHash -LiteralPath (Join-Path $source 'config.json')).Hash
     & $entry -Action Start -OpenBrowser

@@ -72,7 +72,10 @@ function Open-ReadyPreview {
     Write-Host ('当前试运行包：'+(Split-Path -Leaf $package))
     Write-Host $url
     if($OpenBrowser){
-        try{Start-Process -FilePath $url}
+        try{
+            # Let the desktop open the URL without inheriting the deployment log pipe.
+            Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList $url
+        }
         catch{Write-Warning '试运行已就绪。请复制上方地址到浏览器打开。'}
     }
 }
