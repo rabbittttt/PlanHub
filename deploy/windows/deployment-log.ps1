@@ -75,6 +75,45 @@ function Write-DeploymentLine([string]$text) {
     Write-Host $text
 }
 
+function Invoke-PreviewLauncher([string[]]$Arguments) {
+    # The preview worker can outlive the launcher and keep its output handles open.
+    # Wait for the launcher's exit code, then drain buffered lines without waiting for EOF.
+    $process = [Diagnostics.Process]::new()
+    $info = $process.StartInfo
+    $info.FileName = Join-Path $PSHOME 'powershell.exe'
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = $info.StandardErrorEncoding = [Console]::OutputEncoding
+    # Windows PowerShell 5.1 uses a single command line. Quote paths including trailing slashes.
+    $quoted = foreach ($arg in $Arguments) {
+        '"' + ($arg -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+    }
+    $info.Arguments = '-NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File ' + ($quoted -join ' ')
+    try {
+        [void]$process.Start()
+        $streams = @($process.StandardOutput, $process.StandardError)
+        $pending = @($streams[0].ReadLineAsync(), $streams[1].ReadLineAsync())
+        do {
+            $exited = $process.WaitForExit(50)
+            foreach ($i in 0,1) {
+                while ($pending[$i] -and ($pending[$i].IsCompleted -or ($exited -and $pending[$i].Wait(200)))) {
+                    $line = $pending[$i].GetAwaiter().GetResult()
+                    if ($null -eq $line) {
+                        $pending[$i] = $null
+                        break
+                    }
+                    $line
+                    $pending[$i] = $streams[$i].ReadLineAsync()
+                }
+            }
+        } until ($exited)
+        $script:result = $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+}
+
 $child = switch ($Operation) {
     'publish'      { @('deploy/Publish-App.ps1') }
     'prepare'      { @('deploy.ps1','-Action','Prepare') }
@@ -94,19 +133,20 @@ try {
     if ($writer) { Write-Host ($logLabel+'：'+$writer.BaseStream.Name) }
     Write-DeploymentLine ("开始：$Operation   "+$directoryLabel+'：'+$package)
     $previewUrl = $null
-    # Keep stderr records as text, including those printed before a native exit.
-    & "$PSHOME\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File @child @forward 2>&1 |
-        ForEach-Object {
-            $line = $_.ToString()
-            if ($Operation -eq 'preview' -and $line -cmatch '^PLANHUB_READY_URL=(http://127\.0\.0\.1:[0-9]{1,5}/\?preview=[0-9a-f]{16})$') {
+    if ($Operation -eq 'preview') {
+        Invoke-PreviewLauncher -Arguments ($child + $forward) | ForEach-Object {
+            if ($_ -cmatch '^PLANHUB_READY_URL=(http://127\.0\.0\.1:[0-9]{1,5}/\?preview=[0-9a-f]{16})$') {
                 $previewUrl = $Matches[1]
                 Write-DeploymentLine "后台已就绪，管理地址 $previewUrl"
             } else {
-                Write-DeploymentLine $line
+                Write-DeploymentLine $_
             }
         }
-    $result = $LASTEXITCODE
-    # Open only after the child has closed the deployment lock and the output pipe.
+    } else {
+        & "$PSHOME\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File @child @forward 2>&1 |
+            ForEach-Object { Write-DeploymentLine $_.ToString() }
+        $result = $LASTEXITCODE
+    }
     if ($Operation -eq 'preview' -and $result -eq 0) {
         if (!$previewUrl) { throw '试运行未返回管理地址，请查看上方日志。' }
         Write-DeploymentLine '启动脚本已退出，正在调用默认浏览器。'
