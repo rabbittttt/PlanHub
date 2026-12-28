@@ -179,6 +179,21 @@ export function createLocalPreviewGateway({config,targetPort,allowControl=false,
     const upstream=forwardRequest(request,response,{hostname:'127.0.0.1',port:targetPort,path:request.url,headers},send,downstream);
     active.add(upstream);upstream.once('close',()=>active.delete(upstream));
   });
+  // A browser can preconnect without sending an HTTP request. Node's idle
+  // connection cleanup can miss these sockets when the listener closes.
+  const preconnections = new Set();
+  server.on('connection', socket => {
+    preconnections.add(socket);
+    socket.once('close', () => preconnections.delete(socket));
+  });
+  server.on('request', request => preconnections.delete(request.socket));
+  server.drainPreview = done => {
+    server.close(done);
+    for (const socket of preconnections) {
+      if (socket.bytesRead === 0) socket.destroy();
+    }
+    server.closeIdleConnections();
+  };
   server.on('upgrade',(_request,socket)=>socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'));
   server.on('connect',(_request,socket)=>socket.end('HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'));
   server.once('close',()=>{for(const upstream of active)upstream.destroy();});
@@ -193,7 +208,7 @@ export async function startLocalPreviewPortal(portal,config,{port=4173,host='0.0
   const server=createLocalPreviewGateway({config,targetPort:portal.address().port,allowControl,authenticate,serveShell:portal.serveShell,hima:portal.hima});
   const debug=config.preview.mode==='direct' ? createLocalPreviewGateway({config,targetPort:portal.address().port,debug:true}) : null;
   const stopPortal=()=>{
-    if(debug?.listening){debug.close(()=>portal.close());debug.closeIdleConnections();}
+    if(debug?.listening) debug.drainPreview(()=>portal.close());
     else {portal.close();portal.closeAllConnections?.();}
   };
   server.once('close',stopPortal);

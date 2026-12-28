@@ -42,6 +42,26 @@ async function fixture(t,config=configuration(),authenticate){
   return {gateway,authenticated,port:gateway.address().port,calls,directory,config};
 }
 
+test('preview shutdown releases unused browser preconnections on both listeners',async t=>{
+  const config=configuration();
+  config.preview.mode='direct';
+  const {gateway,authenticated,port}=await fixture(t,config);
+  const sockets=[port,gateway.debugPort].map(p=>net.connect(p,'127.0.0.1'));
+  try {
+    await Promise.all(sockets.map(socket=>new Promise((resolve,reject)=>{
+      socket.once('connect',resolve);
+      socket.once('error',reject);
+    })));
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('Idle browser blocked shutdown')),3000);
+      authenticated.once('close',()=>{clearTimeout(timer);resolve();});
+      gateway.drainPreview();
+    });
+  } finally {
+    for(const socket of sockets) socket.destroy();
+  }
+});
+
 test('preview configuration is explicit, loopback-only and uses the actual launcher identity contract',()=>{
   const config=configuration();assert.equal(validateRuntime(config),config);assert.equal(validatePreviewConfig(config),config.preview);
   assert.equal(validatePreviewConfig({...config,preview:{...config.preview,user:'SID\\S-1-5-21-12345-1001'}}).user,'SID\\S-1-5-21-12345-1001');

@@ -352,7 +352,7 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
       stopping=true;
       // Stop accepting new requests. Let in-flight saves and downloads finish
       // before the 'close' handler stops the business services.
-      server.close();
+      server.drainPreview();
     },100);
     await freePreviewPort(plan.port);
     allocation=await allocateBackendBindings(plan);
@@ -500,7 +500,8 @@ export async function runNativePreview(plan,{startService=spawnService,serviceTi
       portRecord.debugPort=server.debugPort;
       await saveRuntimeJson(portFile,portRecord);
     }
-    server.once('close',finalize);
+    // The management listener can still be finishing a save after the public listener closes.
+    portal.once('close',finalize);
     process.once('SIGINT',stop);process.once('SIGTERM',stop);
     if([...children.values()].some(child=>child.exitCode!==null||child.signalCode!==null)||!await existing(plan,runtime.identity)){
       throw new Error('A preview service exited during startup. See '+path.join(plan.runtimeRoot,'logs'));
