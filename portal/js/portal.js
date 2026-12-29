@@ -160,9 +160,10 @@ function showTooltip(target) {
   }
   tooltipTarget = target;
   const rect = target.getBoundingClientRect();
+  const scale = parseFloat(getComputedStyle(document.body).zoom) || 1;
   navTooltip.textContent = target.dataset.tooltip;
-  navTooltip.style.left = `${Math.round(rect.right + 10)}px`;
-  navTooltip.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
+  navTooltip.style.left = `${Math.round(rect.right / scale + 10)}px`;
+  navTooltip.style.top = `${Math.round((rect.top + rect.height / 2) / scale)}px`;
   navTooltip.hidden = false;
 }
 

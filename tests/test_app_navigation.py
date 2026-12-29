@@ -20,6 +20,7 @@ except ImportError:
     sync_playwright = None
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_SCALE = 0.9
 
 
 @unittest.skipUnless(sync_playwright, 'Playwright is required for browser regression')
@@ -908,11 +909,23 @@ class AppNavigationTests(unittest.TestCase):
         self.page.reload()
         card = self.page.locator('#home-title + #order-brief iframe:not(.loading)')
         card.wait_for(timeout=5000)
-        self.assertEqual(card.bounding_box()['height'], 250)
+        self.assertAlmostEqual(card.bounding_box()['height'], 250 * WORKSPACE_SCALE, delta=1)
         self.assertEqual(self.page.locator('#order-brief + #reconciliation-panel').count(), 1)
+
+        def click_in_frame(selector, text):
+            # Convert frame-local CSS pixels to the visible, scaled mouse position.
+            button = self.page.frame_locator(selector).get_by_text(text, exact=True)
+            button.wait_for(timeout=3000)
+            x, y = button.evaluate('''el => {
+                const r = el.getBoundingClientRect();
+                return [r.left + r.width / 2, r.top + r.height / 2];
+            }''')
+            rect = self.page.locator(selector).bounding_box()
+            self.page.mouse.click(rect['x'] + x * WORKSPACE_SCALE, rect['y'] + y * WORKSPACE_SCALE)
+
         for click in [1, 2]:
-            self.page.frame_locator('#order-brief-frame').locator('button').click(timeout=3000)
-            self.page.frame_locator('#app-frame').get_by_text(f'chart {click}').click(timeout=3000)
+            click_in_frame('#order-brief-frame', 'test')
+            click_in_frame('#app-frame', f'chart {click}')
             card.wait_for(timeout=3000)
         self.config['groups'][0]['apps'].pop()
         self.config['platform']['accessScope'] = 'without-order'
@@ -1301,7 +1314,7 @@ class AppNavigationTests(unittest.TestCase):
                 for selector in ('.calendar-retry', '.reconciliation-retry', '.calendar-nav'):
                     control = self.page.locator(selector)
                     control.wait_for(state='visible')
-                    self.assertGreaterEqual(control.bounding_box()['height'], height)
+                    self.assertGreaterEqual(control.bounding_box()['height'], height * WORKSPACE_SCALE - 0.1)
                 month = self.page.locator('[data-month-step="0"]')
                 self.assertTrue(month.is_disabled())
                 nav = self.page.locator('.calendar-nav').bounding_box()
@@ -1313,7 +1326,7 @@ class AppNavigationTests(unittest.TestCase):
                 retry = self.page.locator('#retry-app')
                 retry.wait_for(state='visible')
                 for control in (retry, self.page.locator('#back-home')):
-                    self.assertGreaterEqual(control.bounding_box()['height'], height)
+                    self.assertGreaterEqual(control.bounding_box()['height'], height * WORKSPACE_SCALE - 0.1)
                     self.assertTrue(control.is_enabled())
                 retry.focus()
                 self.page.keyboard.press('Tab')
@@ -1362,12 +1375,16 @@ class AppNavigationTests(unittest.TestCase):
                         toggle.click()
                     box = self.page.locator('#app-frame').bounding_box()
                     rail = self.page.locator('.sidebar').bounding_box()
-                    expected_x = 48 if (width <= 640 and expanded) else rail['x'] + rail['width']
-                    self.assertAlmostEqual(rail['width'], 145 if expanded else (48 if width <= 640 else 56), delta=1)
+                    expected_x = 48 * WORKSPACE_SCALE if (width <= 640 and expanded) else rail['x'] + rail['width']
+                    self.assertAlmostEqual(rail['width'], (145 if expanded else (48 if width <= 640 else 56)) * WORKSPACE_SCALE, delta=1)
                     self.assertAlmostEqual(box['x'], expected_x, delta=1)
                     self.assertAlmostEqual(box['y'], 0, delta=1)
                     self.assertAlmostEqual(box['x'] + box['width'], width, delta=1)
                     self.assertAlmostEqual(box['y'] + box['height'], 900, delta=1)
+                    child = self.frame()
+                    self.assertAlmostEqual(child.evaluate('innerWidth') * WORKSPACE_SCALE, box['width'], delta=1)
+                    self.assertAlmostEqual(child.evaluate('innerHeight') * WORKSPACE_SCALE, box['height'], delta=1)
+                    self.assertEqual(self.page.evaluate('document.documentElement.scrollHeight'), 900)
                     divider_bottom = self.page.evaluate('''() => {
                         const heading = document.querySelector('.sidebar-heading').getBoundingClientRect();
                         const appNav = document.querySelector('#app-nav').getBoundingClientRect();
@@ -1424,6 +1441,9 @@ class AppNavigationTests(unittest.TestCase):
         alpha.hover()
         tooltip.wait_for(state='visible')
         self.assertEqual(tooltip.inner_text(), 'alpha')
+        icon, tip = alpha.bounding_box(), tooltip.bounding_box()
+        self.assertGreater(tip['x'], icon['x'] + icon['width'])
+        self.assertAlmostEqual(tip['y'] + tip['height']/2, icon['y'] + icon['height']/2, delta=1)
         self.page.mouse.move(700, 400)
         tooltip.wait_for(state='hidden')
         self.page.keyboard.press('Tab')
