@@ -36,7 +36,7 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
   const currentMonthButton = find('[data-month-step="0"]');
   let month = new Date(today().slice(0, 7) + '-01T00:00:00Z');
   let selected = null, days = new Map(), request, pendingFrame;
-  let pending = 0, errors = [], accountKey, monthHasNotes = false;
+  let pending = 0, errors = [], accountKey;
 
   function closeDetails({ restoreFocus = false } = {}) {
     if (!selected) return;
@@ -72,7 +72,6 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
   }
 
   function render() {
-    monthHasNotes = false;
     const focused = body.contains(document.activeElement) ? document.activeElement.closest('td')?.dataset.date : null;
     const first = month.getTime(), next = new Date(first);
     next.setUTCMonth(next.getUTCMonth() + 1);
@@ -95,7 +94,6 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
         const cell = node('td'), entries = days.get(key) || [];
         cell.dataset.date = key;
         if (date < first || date >= next) cell.classList.add('adjacent-day');
-        else if (entries.length) monthHasNotes = true;
         if (offset >= 5) cell.classList.add('weekend-day');
         const tile = node(entries.length ? 'button' : 'div', undefined, 'calendar-day');
         const day = node('time', String(date.getUTCDate()));
@@ -173,7 +171,6 @@ export function createOrderCalendar(panel, orderApp, onDenied) {
     if (orderApp?.status !== 'ready') message = '订单分析暂未接入，无法显示标注';
     else if (errors.length) message = errors.join('、') + '暂未加载';
     else if (pending) message = '正在读取订单标注…';
-    else if (!monthHasNotes) message = currentMonthButton?.disabled ? '本月暂无订单标注' : '该月暂无订单标注';
     status.textContent = message;
     retry.hidden = !errors.length;
   }

@@ -390,6 +390,7 @@ function overlay(title, detail, loading = false, tone = 'error') {
   $('back-home').hidden = loading || !config.platform.canAccessHome;
   $('frame-message').textContent = title;
   $('frame-detail').textContent = detail;
+  $('frame-detail').hidden = !detail;
 }
 async function openApp(app, { reload = false } = {}) {
   stopLoading();
@@ -399,7 +400,7 @@ async function openApp(app, { reload = false } = {}) {
   if (reload || app.status !== 'ready') discardFrame(appFrames.get(app.id));
   if (app.status !== 'ready') {
     const tone = app.status === 'maintenance' ? 'maintenance' : 'pending';
-    overlay(app.status === 'maintenance' ? '应用正在维护' : '应用尚未接入', app.status === 'maintenance' ? '请稍后重试，或先返回工作台使用其他应用。' : '该应用接入完成后将在这里开放，请先使用工作台中已接入的应用。', false, tone);
+    overlay(app.status === 'maintenance' ? '应用正在维护' : '应用尚未接入', '', false, tone);
     return;
   }
   const retained = appFrames.get(app.id);
@@ -412,7 +413,7 @@ async function openApp(app, { reload = false } = {}) {
     return;
   }
   discardFrame(retained);
-  overlay('正在打开' + app.name, '正在连接业务应用，请稍候…', true);
+  overlay('正在打开' + app.name, '', true);
   controller = new AbortController();
   const signal = controller.signal;
   timer = setTimeout(() => {
@@ -420,7 +421,7 @@ async function openApp(app, { reload = false } = {}) {
     controller.abort();
     discardFrame(activeFrame);
     sequence++;
-    overlay('应用加载超时', '服务暂未响应。请点击“重新加载”重试，或联系应用负责人检查服务。', false, 'error');
+    overlay('应用加载超时', '业务服务暂未响应。', false, 'error');
   }, config.platform.loadTimeoutMs);
   try {
     // Probe only a new document. Switching apps preserves the live page, not an HTTP/data cache.
