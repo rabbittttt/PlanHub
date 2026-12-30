@@ -158,10 +158,38 @@ def check(db, require_all=False):
     return len(rows), sum(check_report(db, rid)[2] for _, rid in rows)
 
 
-def publish_report(db, report_id: int):
+def _earliest_observed_start(db, report_id: int):
+    row = db.execute("""
+        SELECT COALESCE(
+            MIN(CASE WHEN p.period_key NOT IN ('total', 'last28') THEN p.start_at END),
+            MIN(p.start_at)
+        )
+        FROM op2_series AS s
+        JOIN op2_period AS p USING(series_id)
+        WHERE s.report_id = ? AND p.status = 'observed'
+    """, (report_id,)).fetchone()
+    return row[0] if row else None
+
+
+def publish_report(db, report_id: int, *, allow_history_shrink: bool = False):
     """Call after check_report inside BEGIN IMMEDIATE. Caller commits or rolls back."""
     if not db.in_transaction:
         raise ValueError("需在写事务中发布")
+    if not allow_history_shrink:
+        row = db.execute("""
+            SELECT c.report_id, c.data_as_of, r.data_as_of
+            FROM op2_report AS r
+            JOIN op2_current AS c ON c.file_name = r.file_name
+            WHERE r.report_id = ?
+        """, (report_id,)).fetchone()
+        if row and row[1] <= row[2]:
+            old_start = _earliest_observed_start(db, row[0])
+            new_start = _earliest_observed_start(db, report_id)
+            if old_start and new_start and new_start > old_start:
+                raise ValueError(
+                    f"新版本历史起点({new_start})晚于当前已发布版本({old_start})，"
+                    "疑似缺少历史数据，停止本次发布"
+                )
     cursor = db.execute("""
         INSERT INTO op2_head(file_name, report_id)
         SELECT r.file_name, r.report_id FROM op2_report AS r
@@ -183,10 +211,10 @@ def daily_counts(row):
     return row.get("当日退订数"), small, order
 
 
-def sample(db, kind, *, saved="2026-12-01 12:00:00.000"):
+def sample(db, kind, *, saved="2026-12-01 12:00:00.000", day="2026-12-01",
+           allow_history_shrink=False):
     """Small synthetic producer. The caller owns the transaction."""
     name = NAMES[kind]
-    day = "2026-12-01"
     start = day + " 10:00:00"
     end = day + " 11:00:00"
     grain = {"launch": "hour", "cancel": "hour", "sku": "week", "funnel": "week",
@@ -246,7 +274,7 @@ def sample(db, kind, *, saved="2026-12-01 12:00:00.000"):
         add("INSERT INTO op2_fee_amount VALUES(?,1,'',0,5000.0,3500.0)")
         add("INSERT INTO op2_fee_rank VALUES(?,1,1,'paid',1,'示例项',0.3,'[300000,500000]')")
     check_report(db, rid)
-    publish_report(db, rid)
+    publish_report(db, rid, allow_history_shrink=allow_history_shrink)
     return rid
 
 
@@ -324,6 +352,20 @@ def smoke(db):
     else:
         raise ValueError("替换式写入绕过旧版保护")
     require(current() == second, "回退保护失败")
+    try:
+        with db:
+            sample(db, "lock_mix", day="2026-12-02", saved="2026-12-02 12:00:00.000")
+    except ValueError as exc:
+        require("历史起点" in str(exc), "历史起点收缩拦截原因异常")
+    else:
+        raise ValueError("仅含新周期的增量版本覆盖了含历史的旧版")
+    require(current() == second, "历史收缩拦截后版本异常")
+    db.execute("BEGIN IMMEDIATE")
+    sample(db, "lock_mix", day="2026-12-02", saved="2026-12-02 12:00:00.000",
+           allow_history_shrink=True)
+    require(current()[NAMES["lock_mix"]] != second[NAMES["lock_mix"]], "显式允许历史收缩失败")
+    db.rollback()
+    require(current() == second, "显式历史收缩回滚失败")
     sid = db.execute("SELECT series_id FROM op2_series WHERE report_id=?", (rid,)).fetchone()[0]
     require(db.execute("SELECT quantity,stores FROM op2_mix WHERE series_id=?", (sid,)).fetchone()
             == (0, None), "零值与缺失混淆")

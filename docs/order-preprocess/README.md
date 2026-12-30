@@ -78,13 +78,13 @@ ON CONFLICT(file_name) DO UPDATE SET report_id = excluded.report_id;
 - 目录里已有该文件但内容损坏、读取超时、权限错误、写锁、不支持的版本、声明数量不一致或必要字段缺失，均停止本轮发布，保留上次成功的结果，下次再试。首次无可用快照时明确报缺数或异常。不能因读取失败切到旧 Excel，也不能按缺失行从 Excel 拼入同一报表。
 - 上游版本完整性在发布前校验，网页不每分钟整库核数。局部查询校验所需字段和范围，全量导入核对已消费行数。下游缓存要包含依赖版本和自身计算规则版本，快照、下载同属一次已发布结果。
 
-### 2.4 半年滚动基线与增量合库发布（数据侧可选）
+### 2.4 半年滚动基线与增量合库发布（增量刷新必须遵守）
 
-当历史数据跨度较长（如 2021 年起），内网可采用“历史基线复用 + 增量合库”避免日常全量重算。本机制**仅在数据侧内部执行**，不改动契约 2.0 表结构（`schema.sql`），也不改动任何网页端读取逻辑。
+若内网每次都从 2021 年起全量重算完整历史明细，可直接写入并发布 `order-preprocess.sqlite3`；**只要是增量刷新（未从 2021 年起全量重跑历史明细），必须按本节维护只读历史基线库 `order-preprocess-base.sqlite3` 并合库后再发布，严禁将纯增量结果直接覆盖发布到 `order-preprocess.sqlite3`。** 本机制仅在数据侧内部执行，不改动契约 2.0 表结构（`schema.sql`），也不改动任何网页端读取逻辑。
 
 1. **单一对外结果库不变**：
    - 对外交付给网页的依然只有单个 `order-preprocess.sqlite3`，且每份已发布报表均须包含 2021 至今的完整周期范围。网页端不感知、不扫描历史基线库，也禁止将仅含近半年增量的结果直接裸发布到 `op2_head`。
-   - 内网数据侧可额外维护一份只读历史基线库 `order-preprocess-base.sqlite3`（复用同一套契约 2.0 `schema.sql`），仅保存截至冻结日 `freeze_date`（滞后当前至少 6 个月，建议每半年人工推进一次，如 `YYYY-06-30` / `YYYY-12-31`）的封存结果。每半年推进切点时，只需将新沉淀满半年的增量归档入基线库（口径修订或历史补录时才按需全量重建基线）。
+   - 增量刷新模式下，内网数据侧必须额外维护一份只读历史基线库 `order-preprocess-base.sqlite3`（复用同一套契约 2.0 `schema.sql`），仅保存截至冻结日 `freeze_date`（滞后当前至少 6 个月，建议每半年人工推进一次，如 `YYYY-06-30` / `YYYY-12-31`）的封存结果。每半年推进切点时，只需将新沉淀满半年的增量归档入基线库（口径修订或历史补录时才按需全量重建基线）。
 
 2. **增量扫描对齐 ISO 周一，合库时按粒度丢弃残缺边界周期**：
    - 增量读取明细的起点 `scan_start` 自动向前对齐到 `(freeze_date + 1天)` 所在 ISO 周的周一（例如 `freeze_date = 2026-06-30` 时，`2026-07-01` 属 `2026-W27`，则 `scan_start = 2026-06-29`），最多多读 6 天以确保边界 ISO 周拥有完整 7 天明细。
@@ -100,7 +100,7 @@ ON CONFLICT(file_name) DO UPDATE SET report_id = excluded.report_id;
    - **集团 / 品牌级**（`scope` 为 `group` 或 `brand`）：普通周期按上表粒度边界拼接；`last28`（仅三类选配日表）由增量近 28 天直接计算；`total` 的数量、金额与占比按基线冻结部分 + 增量新部分的原始分子分母重算。不可加的**整期去重门店数**（`op2_mix.stores`）可通过基线同目录的私有去重辅表记录冻结段 `(subject_key, channel, store_id)` 并与增量集合求并集算准（辅表**不得**加入契约 2.0 正式库）；暂未建辅表时，集团/品牌 `total` 行的 `stores` 须写 `NULL`，严禁把两段门店数直接相加。
 
 4. **重编序号、事务发布、旧版清理与双跑验收**：
-   - 合并后每个 `op2_series` 的 `period_no` 从 1 连续重编（普通周期按 `start_at` 升序 → `total` → `last28`），重算并核对 `series_count` / `period_count` / `fact_count`，`data_as_of` 填本次增量实际可验证的业务截止时间，`saved_at` 填本次保存北京时间（精确到毫秒）；在同一写事务调用 `verify.check_report` 与 `verify.publish_report` 后提交。
+   - 合并后每个 `op2_series` 的 `period_no` 从 1 连续重编（普通周期按 `start_at` 升序 → `total` → `last28`），重算并核对 `series_count` / `period_count` / `fact_count`，`data_as_of` 填本次增量实际可验证的业务截止时间，`saved_at` 填本次保存北京时间（精确到毫秒）；在同一写事务调用 `verify.check_report` 与 `verify.publish_report` 后提交。`verify.publish_report` 已内置历史起点收缩拦截：若待发布版本的最早观测周期 `start_at` 晚于当前 `op2_current` 版本（如 `2021` 退化为 `2026`），默认直接抛错阻断发布并回滚，防止纯增量误覆盖历史数据（仅在明确确认需主动裁剪历史时才允许显式传入 `allow_history_shrink=True`）。
    - 发布成功后，可在独立写事务中清理 `order-preprocess.sqlite3` 里早于最近 3 个版本的历史 `report_id`（优先按 `series_id` 批量删大事实表再删父表，绝不删除 `op2_head` 当前指向），避免多次全历史合库导致单库膨胀。
    - 首次上线或每半年推进 `freeze_date` 切换新基线前，须在隔离测试目录用同一批历史+当期明细做“全量直算 vs 基线+增量合库”双跑对账，均通过 `verify.py --require-all` 与 `audit.py`（退出码 0，0 WARN / 0 FAIL），并核对边界日/周/月、活跃代际全期指标、已完结代际及集团/品牌 `total`/`last28`。
 
