@@ -288,6 +288,7 @@ test('SOP accepts an order database before the first Excel folder or sales snaps
   const args=['--vehicle-rules-db',rules];
   const env={PLANHUB_DATA_ROOT:path.join(base,'state'),SHARED_DATA_ROOT:path.join(base,'shared')};
   const settings=await resolvePreviewSettings(args,{root,env});
+  assert.equal(settings.orderMode,'auto');
   assert.equal(settings.orderDatabase,orders);
   assert.equal(settings.hasOrders,true);
   assert.equal(settings.salesSourceDir,path.join(base,'shared','订单汇总'));

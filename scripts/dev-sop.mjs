@@ -112,6 +112,7 @@ export async function resolvePreviewSettings(args=process.argv.slice(2),{root=RO
   }
   const vehicleRulesDb=configured(values['vehicle-rules-db']||env.SOP_VEHICLE_RULES_DB||local.vehicleRulesDb)||path.join(persistentRoot||path.resolve(root,'..','工作台数据'),'database','vehicle-config','rules','rules.sqlite3');
   const orderMode=env.ORDER_SOURCE_MODE?.trim().toLowerCase()||'auto';
+  if(!['database','sqlite','auto','excel'].includes(orderMode))throw new Error('ORDER_SOURCE_MODE 必须为 database、excel 或 auto（sqlite 等同 database）');
   const orderRoot=persistentRoot||path.resolve(root,'..','工作台数据');
   // Explicit seeds stay isolated unless the caller also selects a shared source.
   const orderDatabase=env.ORDER_PREPROCESS_DB
@@ -177,6 +178,7 @@ async function startSop(settings,python,runtimeEnv,userHeader,secret,onChild) {
   const data=snapshot?path.join(preview,'data'):dataDirectory;
   const source=snapshot?path.join(preview,'input'):salesSourceDir;
   pythonEnv.PLANHUB_APP_DATA_DIR=data;
+  pythonEnv.ORDER_SOURCE_MODE=settings.orderMode;
   if(snapshot)pythonEnv.ORDER_PREPROCESS_DB=path.join(data,'order-preprocess.sqlite3');
   else if(settings.orderDatabase)pythonEnv.ORDER_PREPROCESS_DB=settings.orderDatabase;
   const rules=snapshot?path.join(config,'rules.sqlite3'):vehicleRulesDb;

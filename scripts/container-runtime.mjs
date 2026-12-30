@@ -81,6 +81,7 @@ export function containerSpec(id,binding,config,{runtime='/runtime',payload='/ap
   env.PLANHUB_APP_DATA_DIR=data;
   // The input database belongs to the runtime, never to an individual app or the build host.
   if(['orderiq','forecast','sop','quicklook','vehicle-config'].includes(id)){
+    env.ORDER_SOURCE_MODE=env.ORDER_SOURCE_MODE?.trim()||'auto';
     env.ORDER_PREPROCESS_DB=pathApi.join(database,'order-preprocess','order-preprocess.sqlite3');
   }
   env.PLANHUB_APP_LOG_DIR=pathApi.join(runtime,'logs',id);
