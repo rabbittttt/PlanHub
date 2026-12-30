@@ -102,4 +102,4 @@
 1. 从门户根目录运行 `npm run check` 及与改动相关的测试。开发预览命令见[开发联调](../README.md#开发联调)。
 2. 在 1440px 和 390px 核对受影响页面的布局和横向溢出。调整断点时也检查断点两侧。跨项目核对时，在开发门户运行后执行 `..\.venv\Scripts\python.exe -B scripts/check-app-styles.py --controls`，核对各入口代表控件的实际尺寸和配色。声量线索、精品附件本机只验证演示页，内网版本请按实际 DOM 调整测试选择器。
 3. 异常对账改动核对异常展开、空结果、账号切换和失败重试。日历和应用入口改动核对翻月、标注、入口顺序和键盘跳转。改动侧栏时检查展开、收起和刷新记忆。涉及子页标题图标时，对照同一应用的内嵌与独立页面。
-4. 在本机 `audit/界面验收/` 下按本次改动建子目录，留存桌面和手机截图及配套测试记录。侧栏回归使用[固定样例截图](../tests/visual-baselines)。经确认需要更新侧栏基线后，在 Windows Edge、Playwright、Pillow 环境中设置 `PLANHUB_UPDATE_VISUAL_BASELINES=1`，运行 `..\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_app_navigation.py`，清除该变量后复测。
+4. 在本机 `audit/界面验收/` 下按本次改动建子目录，留存桌面和手机截图及配套测试记录。日常导航测试不对比[侧栏截图](../tests/visual-baselines)。需要对比时，在 Windows Edge、Playwright、Pillow 环境中设置 `PLANHUB_CHECK_VISUAL_BASELINES=1`，运行 `..\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_app_navigation.py`。仅在确认更新基线后设置 `PLANHUB_UPDATE_VISUAL_BASELINES=1` 运行同一命令，清除更新变量后复测，结束后清除对比变量。
